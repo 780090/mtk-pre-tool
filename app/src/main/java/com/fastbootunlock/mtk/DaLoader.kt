@@ -85,6 +85,15 @@ class DaLoader(private val port: AndroidUsbPort) {
 
     /** checksum 覆盖整段（正文+签名），与 mtkclient prepare_data 一致 */
     private fun prepareData(da: ByteArray, sigLen: Int): Pair<ByteArray, Int> {
+        if (bodyOnlyChecksum && sigLen in 1 until da.size) {
+            var body = da.copyOfRange(0, da.size - sigLen)
+            if (body.size % 2 != 0) body += ByteArray(1)
+            var c = 0; var i = 0
+            while (i + 1 < body.size) {
+                c = c xor ((body[i].toInt() and 0xFF) or ((body[i + 1].toInt() and 0xFF) shl 8)); i += 2
+            }
+            return Pair(da.copyOf(da.size).let { if (it.size % 2 != 0) it + ByteArray(1) else it }, c and 0xFFFF)
+        }
         var data = da.copyOf(da.size)
         if (data.size % 2 != 0) data += ByteArray(1)
         var chk = 0
@@ -138,6 +147,8 @@ class DaLoader(private val port: AndroidUsbPort) {
                 log("[DA] 状态: 0x%04X".format(st))
                 if (st > 0xFF) {
                     log("[DA] SEND_DA 被拒 0x%04X (%s)".format(st, errText(st)))
+                    if (st == STATUS_SLA_REQUIRED) log("[DA] 需要 .auth 授权文件：请用「选择 DA」旁的 auth 选项提供")
+                    if (st == STATUS_SEC_AUTH_FAIL) log("[DA] DA 签名不被接受：换官方签名 DA（0x6853 已内置 OFFICIAL 版）")
                     return false
                 }
             }
@@ -191,7 +202,10 @@ class DaLoader(private val port: AndroidUsbPort) {
         log("[DA] 上传结束: 收chk=0x%04X 全段=0x%04X 正文=0x%04X diff=0x%04X st=0x%04X(%s)".format(
             gotChk, chk, chkBody, gotChk xor chk, status,
             if (status <= 0xFF) "OK" else errText(status)))
-        if (gotChk == chkBody) log("[DA] 提示: 设备 checksum 只算正文（不含签名）")
+        if (gotChk == chkBody && gotChk != chk) {
+            bodyOnlyChecksum = true
+            log("[DA] 学习: 设备 checksum 只算正文（后续自动切换）")
+        }
         if (status > 0xFF) { log("[DA] 失败: 设备拒收 0x%04X (%s)".format(status, errText(status))); return false }
         return true
     }

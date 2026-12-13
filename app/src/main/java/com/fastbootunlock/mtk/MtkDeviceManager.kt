@@ -72,7 +72,8 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
 
     /** 获取 DA 文件名（按芯片代际） */
     fun daFileName(soc: SocInfo): String = when {
-        soc.hwCode == 0x1236 -> "DA_BR_MT6989.bin"   // MT6989 专用（含 0x1236）
+        soc.hwCode == 0x1236 -> "DA_BR_MT6989.bin"      // MT6989 专用（含 0x1236，签名有效）
+        soc.hwCode == 0x6853 -> "DA_MT6853_OFFICIAL.bin" // MT6853 官方签名 DA（DAA 可过）
         soc.generation == "V5" -> "MTK_DA_V5.bin"
         soc.generation == "V6" -> "MTK_DA_V6.bin"
         else -> "MTK_DA_V5.bin"
