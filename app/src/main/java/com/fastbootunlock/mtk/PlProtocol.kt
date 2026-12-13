@@ -187,6 +187,23 @@ class PlProtocol(private val port: MtkPort) {
         }
     }
 
+    /**
+     * echo 一个命令字节：写 1 字节 → 读 1 字节 → 必须相同
+     * （mtkclient Port.echo 的行为）
+     */
+    private fun echoCmd(cmd: Int): Boolean {
+        return try {
+            port.writeByte(cmd.toByte())
+            val resp = port.readByteOrNull() ?: return false
+            val ok = resp == cmd.toByte()
+            if (!ok) Log.w(TAG, "echo 不匹配: 期望 0x%02X 实收 0x%02X".format(cmd, resp))
+            ok
+        } catch (e: Exception) {
+            Log.e(TAG, "echoCmd 异常: ${e.message}")
+            false
+        }
+    }
+
     fun echo(data: ByteArray): Boolean {
         return try {
             port.write(data)
