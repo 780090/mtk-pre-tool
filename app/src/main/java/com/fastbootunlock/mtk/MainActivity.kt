@@ -47,7 +47,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         statusText = TextView(this).apply { textSize = 13f; setPadding(40, 80, 40, 40) }
         setContentView(ScrollView(this).apply { addView(statusText) })
-        statusText.text = "MTK PreTool v2.4\n\n初始化..."
+        statusText.text = "MTK PreTool v2.5\n\n初始化..."
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         manager = MtkDeviceManager(usbManager)
 
@@ -92,50 +92,73 @@ class MainActivity : AppCompatActivity() {
                 log("准备就绪（DA 上传待启用）")
                 // M3: 按代际选择协议
                 try {
-                    // 先测试 DA 容器解析
+                    // ===== 1) DA 容器解析 =====
+                    var da1: ByteArray? = null
+                    var da2: ByteArray? = null
+                    var r1: DaRegion? = null
+                    var r2: DaRegion? = null
                     try {
                         val daBytes = assets.open("da/MTK_DA_V5.bin").readBytes()
                         val info = DaContainer.parse(daBytes)
-                        if (!info.valid) log("解析失败原因: ${info.error}")
+                        if (!info.valid) log("解析失败: ${info.error}")
                         log("DA 容器: ${info.daCount} 条目")
                         val entry = DaContainer.findEntry(daBytes, state.soc.daCode)
                         if (entry != null) {
                             log("找到芯片 DA: hw=0x%04X regions=%d".format(entry.hwCode, entry.regionCount))
-                            val da1 = DaContainer.extractDa1(daBytes, entry)
-                            val da2 = DaContainer.extractDa2(daBytes, entry)
-                            log("DA1=${da1?.size ?: 0} DA2=${da2?.size ?: 0}")
-                        } else log("DA 容器里没有 0x%04X".format(state.soc.daCode))
+                            da1 = DaContainer.extractDa1(daBytes, entry)
+                            da2 = DaContainer.extractDa2(daBytes, entry)
+                            r1 = entry.regions.getOrNull(if (entry.regionCount == 2) 0 else 1)
+                            r2 = entry.regions.getOrNull(if (entry.regionCount == 2) 1 else 2)
+                            log("DA1=${da1?.size ?: 0} @0x%08X sig=%d".format(r1?.addr ?: 0, r1?.sigLen ?: 0))
+                            log("DA2=${da2?.size ?: 0} @0x%08X".format(r2?.addr ?: 0))
+                        } else log("容器里没有 0x%04X".format(state.soc.daCode))
                     } catch (e: Exception) {
                         log("DA 解析失败: ${e.message}")
                     }
-                    if (state.soc.generation == "V6") {
-                        log("使用 V6 (XML) 协议")
-                        val v6 = V6DaProtocol(state.port)
-                        // 1) BROM 层：查询硬件信息 + 安全状态
-                        val hw = v6.bromGetHwInfo()
-                        if (hw != null) {
-                            log("BROM 信息: $hw")
-                            log("需要授权: ${if (hw.needAuth) "是" else "否"}")
-                            if (hw.socId.isNotEmpty()) log("SoC ID: ${hw.socId.take(32)}")
-                        } else log("BROM GET-HW-INFO 无响应（可能不支持 XML）")
-                        // 2) 尝试等 DA 的 CMD:START（DA 未上传时会超时，正常）
-                        log("等待 DA CMD:START（若未上传 DA 会超时）...")
-                        if (v6.waitForDaStart(4000)) {
-                            log("DA 已就绪 ✓（初始化序列已发送）")
-                        } else log("DA 未就绪（需先上传 DA1）")
-                    } else {
-                        log("使用 V5 (XFlash) 协议")
-                        val v5 = V5DaProtocol(state.port)
-                        val pt = v5.getPacketLength()
-                        log("包长度: write=${pt.first} read=${pt.second}")
-                        val table = v5.getPartitionTable()
-                        if (table != null) log("分区表读取成功: ${table.size} 字节")
-                        else log("分区表读取失败")
+
+                    // ===== 2) DA_BR 自检（只解析）=====
+                    try {
+                        val br = assets.open("da/DA_BR.bin").readBytes()
+                        val bi = DaContainer.parse(br)
+                        if (bi.valid && bi.entries.isNotEmpty()) {
+                            val e = bi.entries[0]
+                            log("[DA_BR] hw=0x%04X regions=%d DA1=%d DA2=%d".format(
+                                e.hwCode, e.regionCount,
+                                DaContainer.extractDa1(br, e)?.size ?: 0,
+                                DaContainer.extractDa2(br, e)?.size ?: 0))
+                        } else log("[DA_BR] 解析失败: ${bi.error}")
+                    } catch (e: Exception) { log("[DA_BR] ${e.message}") }
+
+                    // ===== 3) 上传 DA 并进入 DA 模式 =====
+                    log("\n=== 上传 DA ===")
+                    val ok = manager.uploadDa(this@MainActivity, state.soc) { msg -> log("  $msg") }
+                    if (!ok) {
+                        log("DA 上传失败 ✗")
+                        return@launch
+                    }
+                    log("DA 模式就绪 ✓")
+
+                    // ===== 4) DA 已就绪，测试协议 =====
+                    try {
+                        if (state.soc.generation == "V6") {
+                            val v6 = V6DaProtocol(state.port)
+                            val info = v6.getDaInfo()
+                            log("GET-DA-INFO: ${if (info) "OK" else "无响应"}")
+                            v6.readPartitionTable()
+                            log("READ-PARTITION-TABLE 已发送")
+                        } else {
+                            val v5 = V5DaProtocol(state.port)
+                            val pt = v5.getPacketLength()
+                            log("包长度: write=${pt.first} read=${pt.second}")
+                            val ver = v5.getDaVersion()
+                            log("DA 版本: $ver")
+                        }
+                    } catch (e: Exception) {
+                        log("协议测试失败: ${e.message}")
                     }
                 } catch (e: Exception) {
-                    log("协议测试失败: ${e.message}")
+                    log("连接流程异常: ${e.message}")
                 }
-                // M3: DA 上传（暂不自动执行，需要手动触发）
             }
             is ConnectionState.Error -> log("错误: ${state.message}")
             else -> log("未知状态")
