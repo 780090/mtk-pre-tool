@@ -133,8 +133,11 @@ class DaLoader(private val port: AndroidUsbPort) {
         saveTimeout()
         port.setTimeout(5000)
         try {
+            val ts0 = System.currentTimeMillis()
             val (data, chk) = prepareData(da1, sigLen)
+            Log.i(TAG, "[NS] 准备数据 ${System.currentTimeMillis()-ts0}ms size=${data.size}")
             if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { Log.e(TAG, "[NS] 0xD7 echo 失败"); return false }
+            Log.i(TAG, "[NS] 0xD7 回显 OK ${System.currentTimeMillis()-ts0}ms")
             port.write(be32(addr))
             port.write(be32(data.size))
             port.write(be32(sigLen))

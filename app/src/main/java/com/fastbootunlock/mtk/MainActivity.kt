@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v4.7
+ * MTK PreTool v4.8
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v4.7  [终端]\n"
+            text = "MTK PreTool v4.8  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -321,11 +321,14 @@ class MainActivity : AppCompatActivity() {
                 term("芯片: ${st.soc.name}")
                 term("硬件代码: 0x%04X".format(st.hwCode))
                 term("代际: ${st.soc.generation}")
-                manager.readVersion()?.let { term("版本: hw=${it.first} sw=${it.second}") }
                 term("输入 help 查看命令")
-                // 连上后立即自动上传，避免 BROM 空闲超时（实测 5~7 秒就掉）
-                term("自动开始 upload（避免空闲掉线）")
-                scope.launch { withExclusive { if (ensureChannel()) doUploadDa() } }
+                // 连上后立刻上传：不发额外命令，避免 BROM 复位
+                term("立刻开始 upload（不再发其它命令）")
+                val t0 = System.currentTimeMillis()
+                scope.launch {
+                    try { withExclusive { doUploadDa() } }
+                    finally { term("upload 流程耗时 ${System.currentTimeMillis() - t0} ms") }
+                }
             }
             is ConnectionState.Error -> {
                 term("错误: ${st.message}（继续监听）")
@@ -359,7 +362,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.7  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.8  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
