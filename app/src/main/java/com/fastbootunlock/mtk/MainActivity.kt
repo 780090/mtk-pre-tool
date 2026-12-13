@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v7.8
+ * MTK PreTool v8.0
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v7.8  [终端]\n"
+            text = "MTK PreTool v8.0  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -422,6 +422,8 @@ class MainActivity : AppCompatActivity() {
  pre15    逐包排空 + 回显长度校验（诊断错位）
  pre16    0xD7 发 preloader 正文（去 0xF0 头）+ 0xD5
  pre17    同 pre16，但每 512 字节补 ZLP
+ raw      执行 seq.txt 指令序列（免编译）
+ pre18    0xD7 + 每包后读回显
  plen     诊断：发任意长度值看回显是否跟随（plen 300）
  re       强制目标机复位（跳到地址 0；旧名 tgtreset 也可用）
  parts    列出分区（需先进 DA 模式）
@@ -437,7 +439,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v7.8  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v8.0  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -488,6 +490,8 @@ class MainActivity : AppCompatActivity() {
             "pre15" -> scope.launch { withExclusive { doPre15() } }
             "pre16" -> scope.launch { withExclusive { doPre16() } }
             "pre17" -> scope.launch { withExclusive { doPre17() } }
+            "raw" -> scope.launch { doRawSeq() }
+            "pre18" -> scope.launch { withExclusive { doPre18() } }
             "plen" -> scope.launch { withExclusive { doProbeLen() } }
             "re" -> scope.launch { doTargetReset() }
             "tgtreset" -> scope.launch { doTargetReset() }
@@ -820,6 +824,86 @@ class MainActivity : AppCompatActivity() {
             if (!bp.sendPreloaderNoWait(file)) { portDirty = true; term("上传失败 —— 拔插重试"); return@withExclusive }
             if (!bp.jump()) { term("跳转失败"); return@withExclusive }
             term("已跳转，等待重枚举 0x22D9:0006 / 0x0E8D:2000")
+        }
+    }
+
+    /**
+     * 通用指令序列执行器（免编译试协议）
+     * seq.txt 每行一条：
+     *   W:DD                写十六进制字节
+     *   R:n                 最长读 n 字节（打印 hex）
+     *   S:n                 读满 n 字节
+     *   Z                   发 ZLP
+     *   D:ms                延时
+     *   F:/path             之后的数据从文件读取
+     *   B:file:off:len      从文件指定范围读并写出
+     *   L:tag               打印标记
+     */
+    private fun doPre18() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val name = if (soc?.daCode == 0x1236) "preloader_b.img" else "preloader_raw_b.img"
+        var raw: ByteArray? = null
+        try { raw = assets.open("fw/$name").use { it.readBytes() } } catch (_: Exception) {}
+        if (raw == null) { term("缺 preloader"); return }
+        val bp = BromPreloader(port)
+        BromPreloader.uiLog = { msg -> term(msg) }
+        withExclusive {
+            bp.wdtOff()
+            if (!bp.sendPreloaderViaD7Echo(raw)) { portDirty = true; term("失败 —— 拔插重试"); return@withExclusive }
+            term("已跳转，等待重枚举")
+        }
+    }
+
+    private fun doRawSeq() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val f = java.io.File("/sdcard/Download/DSH-Go/seq.txt")
+        if (!f.exists()) { term("缺 seq.txt"); return }
+        var dataFile: ByteArray? = null
+        withExclusive {
+            f.readLines().forEachIndexed { idx, rawLine ->
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#")) return@forEachIndexed
+                try {
+                    when {
+                        line == "Z" -> { port.writeZlp(); term("[RAW] ZLP") }
+                        line.startsWith("D:") -> {
+                            val ms = line.removePrefix("D:").toLong()
+                            Thread.sleep(ms); term("[RAW] 延时 $ms ms")
+                        }
+                        line.startsWith("L:") -> term("[RAW] ${line.removePrefix("L:")}")
+                        line.startsWith("F:") -> {
+                            val pth = line.removePrefix("F:")
+                            dataFile = java.io.File(pth).readBytes()
+                            term("[RAW] 载入 $pth ${dataFile!!.size} 字节")
+                        }
+                        line.startsWith("W:") -> {
+                            val hex = line.removePrefix("W:").replace(" ", "")
+                            val b = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+                            port.write(b)
+                            term("[RAW] 写 ${b.size}B: ${b.joinToString("") { "%02X".format(it) }.take(32)}")
+                        }
+                        line.startsWith("S:") || line.startsWith("R:") -> {
+                            val full = line.startsWith("S:")
+                            val n = line.substring(2).toInt()
+                            val got = if (full) {
+                                try { port.readExact(n) } catch (e: Exception) { ByteArray(0) }
+                            } else port.readSome(n, 1500)
+                            term("[RAW] 读 ${got.size}/$n: ${got.joinToString("") { "%02X".format(it) }.take(64)}")
+                        }
+                        line.startsWith("B:") -> {
+                            val parts = line.removePrefix("B:").split(":")
+                            val df = dataFile ?: java.io.File(parts[0]).readBytes().also { dataFile = it }
+                            val off = parts.getOrNull(1)?.toInt(16) ?: 0
+                            val len = parts.getOrNull(2)?.toInt(16) ?: (df.size - off)
+                            port.write(df, off, len)
+                            term("[RAW] 写块 off=0x%X len=%d".format(off, len))
+                        }
+                    }
+                } catch (e: Exception) {
+                    term("[RAW] 第${idx + 1}行失败: ${e.message}")
+                    return@withExclusive
+                }
+            }
         }
     }
 
