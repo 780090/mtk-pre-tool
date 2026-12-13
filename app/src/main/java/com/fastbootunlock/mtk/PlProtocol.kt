@@ -240,6 +240,20 @@ class PlProtocol(private val port: MtkPort) {
         }
     }
 
+    /** 读 SOC_ID（0xE7），返回 32 字节十六进制 */
+    fun getSocId(): String? {
+        return try {
+            if (!echoCmd(MtkCommand.GetSocId.code)) { Log.w(TAG, "0xE7 echo 失败"); return null }
+            port.setTimeout(3000)
+            val b = port.readExact(32)
+            b.joinToString("") { "%02X".format(it) }
+        } catch (e: Exception) {
+            Log.w(TAG, "getSocId: ${e.message}"); null
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
+    }
+
     /** 发送 auth 文件（0xE2：先 echo 命令，再写长度+数据）*/
     fun sendAuth(authData: ByteArray): Boolean {
         return try {

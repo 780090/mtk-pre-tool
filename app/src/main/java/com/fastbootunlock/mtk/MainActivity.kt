@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.9
+ * MTK PreTool v6.10
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -111,7 +111,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.9  [终端]\n"
+            text = "MTK PreTool v6.10  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -366,6 +366,7 @@ class MainActivity : AppCompatActivity() {
  probe5   0xD7 → 读8字节回显 → 读4字节状态
  probe6   0xFD 与 0xD7 写能力对照
  probe8   假 DA 演练（len=0x400，验证数据/校验/状态链路）
+ sec      读安全配置（SBC/SLA/DAA）+ SOC_ID
  pre      上传 preloader 并跳转（0x201000）
  info     芯片/版本信息
  da       解析并显示 DA 容器
@@ -377,7 +378,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.9  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.10  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -407,6 +408,7 @@ class MainActivity : AppCompatActivity() {
             "probe5" -> scope.launch { withExclusive { doProbe5() } }
             "probe6" -> scope.launch { withExclusive { doProbe6() } }
             "probe8" -> scope.launch { withExclusive { doProbe8() } }
+            "sec" -> scope.launch { withExclusive { doSec() } }
             "pre" -> scope.launch { withExclusive { doSendPreloader() } }
             else -> term("未知命令: $raw （help 查看）")
         }
@@ -713,6 +715,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 上传 preloader 到 0x201000 并跳转（BROM→Preloader 模式） */
+    /** sec：读目标配置与 SOC_ID，判断是否需要授权 */
+    private fun doSec() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val pl = manager.protocolOrNull() ?: run { term("协议未建立"); return }
+        port.setTimeout(3000)
+        try {
+            val cfg = pl.getTargetConfig()
+            term("目标配置(0xD8): ${cfg ?: "无响应"}")
+            if (cfg != null && cfg.length >= 8) {
+                val v = cfg.substring(0, 8).toLongOrNull(16) ?: 0L
+                fun bit(n: Int) = if ((v shr n) and 1L == 1L) "开" else "关"
+                term("  SBC=${bit(0)} SLA=${bit(1)} DAA=${bit(2)} SWJTAG=${bit(3)}")
+            }
+            val soc = pl.getSocId()
+            term("SOC_ID: ${soc ?: "无响应（或被拒）"}")
+        } catch (e: Exception) {
+            term("sec 异常: ${e.message}")
+        } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     /** probe8：1KB 假数据走完整 SEND_DA（安全，不执行） */
     private fun doProbe8() {
         val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
