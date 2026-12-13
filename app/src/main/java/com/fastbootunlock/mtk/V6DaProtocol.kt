@@ -67,8 +67,14 @@ class V6DaProtocol(private val port: MtkPort) {
                 Log.e(TAG, "包 magic 错误: 0x%08X".format(magic))
                 return null
             }
-            if (len < 0 || len > 8 * 1024 * 1024) return null
-            val body = if (len > 0) port.readExact(len) else ByteArray(0)
+            var realLen = len
+            if (type == V6_TYPE_MESSAGE) {
+                // MESSAGE 包是 16 字节头：多 4 字节 priority，且 length 含这 4 字节
+                try { port.readExact(4) } catch (e: Exception) { return null }
+                realLen = len - 4
+            }
+            if (realLen < 0 || realLen > 8 * 1024 * 1024) return null
+            val body = if (realLen > 0) port.readExact(realLen) else ByteArray(0)
             val text = String(body, Charsets.UTF_8).trim('\u0000')
             if (type == V6_TYPE_MESSAGE) Log.i(TAG, "[DA] $text")
             Pair(type, text)
@@ -81,7 +87,17 @@ class V6DaProtocol(private val port: MtkPort) {
     }
 
     /** 发 ack（OK\0） */
-    fun ack(): Boolean = sendXml("OK")
+    /** ack：header.len=4，body = 'O','K',0,0（mtkclient xsend("OK\0")） */
+    fun ack(): Boolean = try {
+        val body = byteArrayOf(0x4F, 0x4B, 0x00, 0x00)
+        val hdr = ByteArray(12)
+        putLe32(hdr, 0, V6_MAGIC)
+        putLe32(hdr, 4, V6_TYPE_FLOW)
+        putLe32(hdr, 8, body.size)
+        port.write(hdr); port.write(body)
+        Log.d(TAG, "[TX] ACK(4B)")
+        true
+    } catch (e: Exception) { Log.e(TAG, "ack: ${e.message}"); false }
 
     /** 读协议响应（跳过日志包） */
     fun getResponse(timeoutMs: Int = 5000): String? {
@@ -115,21 +131,29 @@ class V6DaProtocol(private val port: MtkPort) {
     fun sendCommand(xml: String): Boolean {
         if (!sendXml(xml)) return false
         val r1 = getResponse() ?: return false
-        if (!r1.contains("OK")) {
-            Log.w(TAG, "响应非 OK: ${r1.take(120)}")
+        if (!r1.contains("OK")) Log.w(TAG, "响应非 OK: ${r1.take(120)}")
+
+        var guard = 0
+        while (guard++ < 200) {
+            val r = getResponse() ?: return false
+            when (val c = fieldCommand(r)) {
+                "CMD:END" -> {
+                    ack()
+                    // CMD:END 之后 DA 会再发一个 CMD:START，必须读掉，否则后面全部错位
+                    val after = getResponse(3000)
+                    Log.d(TAG, "END 后收到: ${after?.take(80) ?: "无"}")
+                    return true
+                }
+                "CMD:PROGRESS-REPORT" -> {
+                    ack()   // 只 ack，绝不重发命令
+                }
+                else -> {
+                    Log.w(TAG, "命令结果: $c")
+                    return c.isNotEmpty()
+                }
+            }
         }
-        val r2 = getResponse() ?: return false
-        val c = fieldCommand(r2)
-        if (c == "CMD:END") {
-            ack()
-            return true
-        }
-        if (c == "CMD:PROGRESS-REPORT") {
-            ack()
-            return sendCommand(xml) // 忽略进度，重试一次
-        }
-        Log.w(TAG, "命令结果: $c")
-        return c.isNotEmpty()
+        return false
     }
 
     // ---------- DA 命令 ----------
@@ -251,6 +275,59 @@ class V6DaProtocol(private val port: MtkPort) {
     fun fileSysOperation(op: String, path: String): Boolean =
         sendCommand(buildDa("FILE-SYS-OPERATION",
             "<operation>$op</operation><filename>$path</filename>"))
+
+    /**
+     * 加载 DA2：BOOT-TO → 应答 DOWNLOAD-FILE → 分块发送 → CMD:END → CMD:START
+     * da2 必须已剥掉签名
+     */
+    fun loadDa2(da2: ByteArray, atAddr: Long = 0x40000000L): Boolean {
+        if (!bootTo(atAddr, atAddr, 0, da2.size.toLong())) { Log.e(TAG, "BOOT-TO 失败"); return false }
+        // 等 DA 发 DOWNLOAD-FILE 请求
+        var pktLength = 0x1000
+        var started = false
+        var guard = 0
+        while (guard++ < 50 && !started) {
+            val r = getResponse(5000) ?: return false
+            val c = fieldCommand(r)
+            if (c == "CMD:DOWNLOAD-FILE") {
+                val m = Regex("packet_length[^0-9]*([0-9]+)").find(r)
+                if (m != null) m.groupValues[1].toIntOrNull()?.let { if (it > 0) pktLength = it }
+                started = true
+            } else if (c != "CMD:PROGRESS-REPORT") {
+                Log.w(TAG, "等 DOWNLOAD-FILE 时收到: $c")
+            }
+        }
+        if (!started) { Log.e(TAG, "没收到 DOWNLOAD-FILE"); return false }
+        Log.i(TAG, "DA2 下载开始，包长 ${pktLength}，总长 ${da2.size}")
+
+        var off = 0
+        fun ackValue(v: Int): Boolean {
+            val s = "OK@0x%X".format(v)
+            return try {
+                val body = (s + "\u0000").toByteArray(Charsets.UTF_8)
+                val hdr = ByteArray(12)
+                putLe32(hdr, 0, V6_MAGIC); putLe32(hdr, 4, V6_TYPE_FLOW); putLe32(hdr, 8, body.size)
+                port.write(hdr); port.write(body)
+                val r = getResponse(5000) ?: return false
+                r.contains("OK")
+            } catch (e: Exception) { false }
+        }
+        if (!ackValue(da2.size)) { Log.e(TAG, "首个 OK@len 失败"); return false }
+        while (off < da2.size) {
+            val n = minOf(pktLength, da2.size - off)
+            if (!ackValue(0)) { Log.e(TAG, "OK@0 失败 @$off"); return false }
+            try { port.write(da2.copyOfRange(off, off + n)) } catch (e: Exception) { Log.e(TAG, "写块失败: ${e.message}"); return false }
+            off += n
+            if (off % (pktLength * 8) == 0 || off >= da2.size) Log.i(TAG, "DA2 进度 $off/${da2.size}")
+        }
+        // 结束
+        if (!sendCommand(buildDa("END"))) return false
+        // 第二次初始化
+        hostSupportedCommands()
+        notifyInitHw()
+        Log.i(TAG, "DA2 加载完成 ✓")
+        return true
+    }
 
     fun bootTo(atAddr: Long, jmpAddr: Long, hostOffset: Long, length: Long): Boolean =
         sendCommand(buildDa("BOOT-TO",

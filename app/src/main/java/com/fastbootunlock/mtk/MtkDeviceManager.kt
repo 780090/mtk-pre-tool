@@ -122,7 +122,18 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
             when (soc.generation) {
                 "V6" -> {
                     if (!loader.bootDaV6()) { progress("V6 DA 启动失败"); return@transaction false }
-                    progress("V6 DA 已启动 ✓")
+                    progress("V6 DA1 已启动 ✓")
+                    val d2 = da2
+                    val reg2 = r2
+                    if (d2 != null && reg2 != null) {
+                        val stripped = if (reg2.sigLen in 1 until d2.size)
+                            d2.copyOfRange(0, d2.size - reg2.sigLen) else d2
+                        progress("加载 DA2 ${stripped.size} 字节 → 0x%08X".format(reg2.addr))
+                        if (!V6DaProtocol(p).loadDa2(stripped, reg2.addr.toLong() and 0xFFFFFFFFL)) {
+                            progress("DA2 加载失败"); return@transaction false
+                        }
+                        progress("DA2 已加载 ✓")
+                    }
                 }
                 else -> {
                     if (!loader.bootDaV5()) { progress("V5 DA1 启动失败"); return@transaction false }
