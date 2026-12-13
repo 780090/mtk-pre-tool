@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * MTK PreTool v3.6
+ * MTK PreTool v3.7
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -108,7 +108,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v3.6  [终端]\n"
+            text = "MTK PreTool v3.7  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -118,6 +118,7 @@ class MainActivity : AppCompatActivity() {
                 useRoot = !useRoot
                 text = if (useRoot) "模式: ROOT" else "模式: 普通 (点击切 ROOT)"
                 term(">> 切换到 ${if (useRoot) "ROOT" else "普通"} 模式")
+                if (useRoot) scope.launch { checkRoot() }
             }
         }
         btnDa = Button(this).apply { text = "DA: 默认"; setOnClickListener { pickDa.launch(arrayOf("*/*")) } }
@@ -347,7 +348,7 @@ class MainActivity : AppCompatActivity() {
  mode     ROOT/普通 切换
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.6  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.7  [终端]\n" }
             "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
             "info" -> {
                 val s = soc ?: run { term("未连接"); return }
@@ -366,7 +367,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 读文件：SAF URI 优先；否则读 app 目录；ROOT 模式可读任意路径 */
+    /** 验证 su 是否可用（会触发 Magisk/SuperSU 授权弹窗） */
+    private fun checkRoot() {
+        try {
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
+            val out = p.inputStream.readBytes().toString(Charsets.UTF_8).trim()
+            val done = p.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+            if (!done) { p.destroy(); term("✗ ROOT 验证超时（授权弹窗是否被忽略？）"); return }
+            if (out.contains("uid=0")) term("✓ ROOT 已授权: $out")
+            else term("✗ ROOT 未授权: ${out.ifEmpty { "无输出" }}")
+        } catch (e: Exception) {
+            term("✗ ROOT 不可用: ${e.message}")
+        }
+    }
+
+    /** 读文件：SAF URI 优先；ROOT 模式强制走 su；否则读 app 目录 */
     private fun readFile(uri: Uri?, defaultName: String): ByteArray? {
         if (uri != null) {
             return try {
@@ -377,12 +392,15 @@ class MainActivity : AppCompatActivity() {
         }
         val dir = getExternalFilesDir("da") ?: filesDir
         val f = File(dir, defaultName)
-        if (f.exists() && f.canRead()) return try { f.readBytes() } catch (e: Exception) { null }
         if (useRoot) {
-            return rootCat(f.absolutePath)
+            // ROOT 模式：强制用 su 读（能读任意路径）
+            val r = rootCat(f.absolutePath)
                 ?: rootCat("/sdcard/Download/DSH-Go/mtk-da/$defaultName")
                 ?: rootCat("/sdcard/Download/DSH-Go/$defaultName")
+            if (r != null) { term("ROOT 读取成功: ${r.size} 字节"); return r }
+            term("ROOT 读取失败，回退普通读取")
         }
+        if (f.exists() && f.canRead()) return try { f.readBytes() } catch (e: Exception) { null }
         term("缺少 $defaultName（请用「选择 DA 文件」或放到 ${f.parent}）")
         return null
     }
