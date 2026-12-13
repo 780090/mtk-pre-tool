@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.4
+ * MTK PreTool v6.5
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -111,7 +111,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.4  [终端]\n"
+            text = "MTK PreTool v6.5  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -364,6 +364,7 @@ class MainActivity : AppCompatActivity() {
  probe4   0xD7 参数3段连写(无间隔) → 逐段读4字节
  probe5   0xD7 → 读8字节回显 → 读4字节状态
  probe6   0xFD 与 0xD7 写能力对照
+ probe8   假 DA 演练（len=0x400，验证数据/校验/状态链路）
  pre      上传 preloader 并跳转（0x201000）
  info     芯片/版本信息
  da       解析并显示 DA 容器
@@ -375,7 +376,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.4  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.5  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -404,6 +405,7 @@ class MainActivity : AppCompatActivity() {
             "probe4" -> scope.launch { withExclusive { doProbe4() } }
             "probe5" -> scope.launch { withExclusive { doProbe5() } }
             "probe6" -> scope.launch { withExclusive { doProbe6() } }
+            "probe8" -> scope.launch { withExclusive { doProbe8() } }
             "pre" -> scope.launch { withExclusive { doSendPreloader() } }
             else -> term("未知命令: $raw （help 查看）")
         }
@@ -710,6 +712,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 上传 preloader 到 0x201000 并跳转（BROM→Preloader 模式） */
+    /** probe8：1KB 假数据走完整 SEND_DA（安全，不执行） */
+    private fun doProbe8() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val n = 0x400
+        val payload = ByteArray(n) { (it and 0xFF).toByte() }
+        fun be(v: Int) = byteArrayOf(
+            ((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(),
+            ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte())
+        port.setTimeout(3000)
+        try {
+            port.write(byteArrayOf(0xD7.toByte()))
+            val e = port.readByteOrNull()
+            term("echo(0xD7)=${e?.let { "0x%02X".format(it) } ?: "无"}")
+            port.write(be(0x00200000) + be(n) + be(0))
+            val echo = port.readSome(8, 800)
+            term("回显 ${echo.size}B: ${echo.joinToString("") { "%02X".format(it) }}")
+            port.write(payload)
+            port.writeZlp()
+            Thread.sleep(150)
+            val cs = port.readSome(4, 3000)
+            term("校验/状态 ${cs.size}B: ${cs.joinToString("") { "%02X".format(it) }}")
+            term("残留=${port.rxPending()}")
+        } catch (ex: Exception) {
+            term("probe8 异常: ${ex.message}")
+        } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     private fun doSendPreloader() {
         val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
         var data: ByteArray? = null

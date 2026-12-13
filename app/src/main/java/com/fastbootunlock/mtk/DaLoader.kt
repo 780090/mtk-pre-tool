@@ -30,6 +30,13 @@ class DaLoader(private val port: AndroidUsbPort) {
     private fun ByteArray.toHex(max: Int = 16): String =
         take(max).joinToString("") { "%02X".format(it) }
 
+    private fun errText(code: Int): String = when (code) {
+        STATUS_SLA_REQUIRED -> "需要 SLA 授权"
+        STATUS_SEC_AUTH_FAIL -> "DA 签名校验失败"
+        0x7024 -> "SEC_AUTH_FAIL"
+        else -> "未知错误码"
+    }
+
     private fun be32At(b: ByteArray, off: Int): Int =
         ((b[off].toInt() and 0xFF) shl 24) or ((b[off+1].toInt() and 0xFF) shl 16) or
         ((b[off+2].toInt() and 0xFF) shl 8) or (b[off+3].toInt() and 0xFF)
@@ -106,7 +113,7 @@ class DaLoader(private val port: AndroidUsbPort) {
             port.write(be32(addr) + be32(data.size) + be32(sigLen))
             log("[DA] 参数已写(12B 单包)，等待回显")
 
-            val p = port.readSome(12, 5000)
+            val p = port.readSome(8, 800)
             log("[DA] 回显 ${p.size}B: ${p.toHex()}")
             if (p.size < 8) { log("[DA] 回显不足 8 字节，放弃"); return false }
             val echoAddr = be32At(p, 0)
@@ -129,13 +136,15 @@ class DaLoader(private val port: AndroidUsbPort) {
             }
             if (st != null) {
                 log("[DA] 状态: 0x%04X".format(st))
-                if (st == STATUS_SLA_REQUIRED) { log("[DA] 需要 SLA 授权"); return false }
-                if (st == STATUS_SEC_AUTH_FAIL) { log("[DA] DA 签名校验失败"); return false }
-                if (st != 0) { log("[DA] SEND_DA 被拒绝"); return false }
+                if (st > 0xFF) {
+                    log("[DA] SEND_DA 被拒 0x%04X (%s)".format(st, errText(st)))
+                    return false
+                }
             }
             return uploadData(data, chk)
         } catch (e: Exception) {
             log("[DA] sendDa 异常: ${e.message}")
+            port.resetRx("sendDa 异常")
             return false
         } finally {
             port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
@@ -144,7 +153,9 @@ class DaLoader(private val port: AndroidUsbPort) {
 
     /** 分块上传（512B/包，每 0x2000 补 ZLP，末尾 ZLP） */
     private fun uploadData(data: ByteArray, chk: Int): Boolean {
-        port.setTimeout(5000)
+        port.setTimeout(1500)
+        val pending = port.rxPending()
+        if (pending != 0) log("[DA] 警告: 数据阶段前有 $pending 字节残留（可能被当成 checksum）")
         var off = 0
         while (off < data.size) {
             val n = minOf(CHUNK, data.size - off)
@@ -159,8 +170,17 @@ class DaLoader(private val port: AndroidUsbPort) {
         if (rz < 0) log("[DA] 末尾 ZLP 失败 r=$rz")
         try { Thread.sleep(120) } catch (_: InterruptedException) {}
 
-        val gotChk = readU16Be() ?: run { Log.e(TAG, "checksum 读取失败"); return false }
-        val status = readU16Be() ?: run { Log.e(TAG, "上传状态读取失败"); return false }
+        var gotChk = readU16Be()
+        if (gotChk == null) {
+            // len 语义若是「正文长度」，设备还在等最后 256 字节签名 → 补发再读
+            log("[DA] 校验超时，补发签名长度字节后重试")
+            port.write(ByteArray(256))
+            port.writeZlp()
+            try { Thread.sleep(120) } catch (_: InterruptedException) {}
+            gotChk = readU16Be()
+        }
+        if (gotChk == null) { log("[DA] checksum 读取失败（设备可能仍在等数据）"); return false }
+        val status = readU16Be() ?: run { log("[DA] 上传状态读取失败"); return false }
         Log.i(TAG, "上传完成 chk=0x%04X(期望0x%04X) status=0x%04X".format(gotChk, chk, status))
         return status <= 0xFF
     }
@@ -187,10 +207,10 @@ class DaLoader(private val port: AndroidUsbPort) {
 
     /** V5 DA1 启动握手 */
     fun bootDaV5(): Boolean {
-        port.setTimeout(5000)
+        port.setTimeout(3000)
         try {
             val sync = try { port.readExact(1)[0].toInt() and 0xFF } catch (e: Exception) {
-                Log.e(TAG, "读同步字节失败"); return false
+                log("[DA] 等 0xC0 超时（DA 没起来）"); return false
             }
             if (sync != 0xC0) { Log.e(TAG, "同步字节 0x%02X != 0xC0".format(sync)); return false }
             val v5 = V5DaProtocol(port)
