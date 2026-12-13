@@ -1,5 +1,11 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
+    signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
     namespace = "com.fastbootunlock.mtk"
     compileSdk = 34
     defaultConfig {
@@ -10,7 +16,10 @@ android {
         versionName = "1.0"
     }
     buildTypes {
-        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
