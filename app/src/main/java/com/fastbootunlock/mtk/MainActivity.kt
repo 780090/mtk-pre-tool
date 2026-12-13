@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.14
+ * MTK PreTool v6.15
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -113,7 +113,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.14  [终端]\n"
+            text = "MTK PreTool v6.15  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -385,7 +385,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.14  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.15  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -725,29 +725,28 @@ class MainActivity : AppCompatActivity() {
         } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
-    /** 上传 preloader（MMM 容器原样，sig=0）到 0x201000 并跳转 */
+    /** 上传 preloader（0xF1 两包）并跳转（0xD6） */
     private fun doSendPreloader() {
         val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
         val name = if (soc?.daCode == 0x1236) "preloader_b.img" else "preloader_raw_b.img"
-        var data: ByteArray? = null
-        try { data = assets.open("fw/$name").use { it.readBytes() } } catch (_: Exception) {}
-        if (data == null) { term("缺 preloader（内置无 $name）"); return }
-        var d = data
-        var end2 = d.size
-        while (end2 > 0 && d[end2 - 1] == 0.toByte()) end2--
-        d = d.copyOf(end2)
-        term("preloader: $name ${d.size} 字节（裁尾零后）")
+        var raw: ByteArray? = null
+        try { raw = assets.open("fw/$name").use { it.readBytes() } } catch (_: Exception) {}
+        if (raw == null) { term("缺 preloader（内置无 $name）"); return }
 
-        // MT6853: pl 装载地址按 brom_config 用 0x201000
-        val addr = 0x00201000
-        val loader = DaLoader(port)
-        term("发送 preloader → 0x%08X sig=0".format(addr))
+        val bp = BromPreloader(port)
+        BromPreloader.uiLog = { msg -> term(msg) }
+        val size = bp.sizeOf(raw) ?: raw.size
+        val addr = bp.loadAddrOf(raw) ?: 0x00201000
+        term("preloader: $name 头部长度=0x%X 装载地址=0x%08X".format(size, addr))
+        if (size <= 0 || size > raw.size) { term("头部长度异常，放弃"); return }
+        val file = raw.copyOf(size)
+        term("发送 %d 字节（首包 0x200 + 剩余）".format(file.size))
+
         withExclusive {
-            val ok = loader.sendDa(d, addr, 0)
-            if (!ok) { term("preloader 发送失败"); return@withExclusive }
-            term("preloader 已发送，跳转...")
-            if (!loader.jumpDa(addr)) { term("跳转失败"); return@withExclusive }
-            term("已跳转，等待设备重枚举为 Preloader(0x2000)...")
+            if (!bp.sendPreloader(file)) { term("preloader 上传失败"); return@withExclusive }
+            term("跳转 0xD6 ...")
+            if (!bp.jump()) { term("跳转被拒/超时"); return@withExclusive }
+            term("已跳转，等设备重枚举（0x22D9:0006 或 0x0E8D:2000）")
         }
     }
 
