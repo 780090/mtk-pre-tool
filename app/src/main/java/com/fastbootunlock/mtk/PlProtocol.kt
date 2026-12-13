@@ -72,10 +72,9 @@ class PlProtocol(private val port: MtkPort) {
 
         repeat(HANDSHAKE_RETRIES) { attempt ->
             if (handshakeSeq()) {
-                // 清空缓冲区
-                port.setTimeout(MtkTimeouts.DRAIN_TIMEOUT)
-                while (port.readByteOrNull() != null) { /* drain */ }
-                port.setTimeout(MtkTimeouts.MIN_TIMEOUT)
+                // 清空缓冲区（限时，防死循环）
+                drain(200)
+                port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
                 Log.i(TAG, "握手成功（第 ${attempt + 1} 次尝试）")
                 return true
             }
@@ -83,15 +82,26 @@ class PlProtocol(private val port: MtkPort) {
             Log.d(TAG, "握手第 ${attempt + 1} 次失败，重试中")
             Thread.sleep(10)
 
-            // 排空缓冲
-            port.setTimeout(MtkTimeouts.DRAIN_TIMEOUT)
-            while (port.readByteOrNull() != null) { /* drain */ }
-            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+            drain(200)
             try { port.flush() } catch (_: Exception) {}
         }
 
         Log.e(TAG, "握手失败：$HANDSHAKE_RETRIES 次重试均未成功")
         return false
+    }
+
+    /** 限时排空接收缓冲 */
+    private fun drain(maxMs: Long) {
+        val old = MtkTimeouts.DRAIN_TIMEOUT
+        port.setTimeout(old)
+        val deadline = System.currentTimeMillis() + maxMs
+        try {
+            while (System.currentTimeMillis() < deadline) {
+                if (port.readByteOrNull() == null) break
+            }
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
     }
 
     /** 单次握手序列 */
@@ -138,7 +148,7 @@ class PlProtocol(private val port: MtkPort) {
             if (!echoCmd(MtkCommand.GetHwCode.code)) return null
             val b = port.readExact(2)
             val hw = ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
-            checkStatus()
+            if (!checkStatus()) return null
             hw
         } catch (e: Exception) {
             Log.e(TAG, "getHwCode 失败: ${e.message}")
@@ -158,12 +168,15 @@ class PlProtocol(private val port: MtkPort) {
         }
     }
 
-    /** 读状态字节（0 = OK） */
-    private fun checkStatus() {
+    /** 读状态字节，返回是否 OK（0）*/
+    private fun checkStatus(): Boolean {
         val st = port.readByteOrNull()
-        if (st != null && st != 0.toByte()) {
+        if (st == null) return false
+        if (st != 0.toByte()) {
             Log.w(TAG, "命令状态异常: 0x%02X".format(st))
+            return false
         }
+        return true
     }
 
     /**
@@ -177,7 +190,7 @@ class PlProtocol(private val port: MtkPort) {
             val hwSub = ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
             val hwVer = ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF)
             val swVer = ((b[4].toInt() and 0xFF) shl 8) or (b[5].toInt() and 0xFF)
-            checkStatus()
+            if (!checkStatus()) return null
             Triple(hwSub, hwVer, swVer)
         } catch (e: Exception) {
             Log.e(TAG, "getHwSwVer 失败: ${e.message}")

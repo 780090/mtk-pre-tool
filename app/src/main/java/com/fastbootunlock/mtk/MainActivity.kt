@@ -47,7 +47,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         statusText = TextView(this).apply { textSize = 13f; setPadding(40, 80, 40, 40) }
         setContentView(ScrollView(this).apply { addView(statusText) })
-        statusText.text = "MTK PreTool v1.9\n\n初始化..."
+        statusText.text = "MTK PreTool v2.1\n\n初始化..."
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         manager = MtkDeviceManager(usbManager)
 
@@ -100,13 +100,13 @@ class MainActivity : AppCompatActivity() {
                         log("DA 容器: ${info.daCount} 条目")
                         val entry = DaContainer.findEntry(daBytes, state.soc.daCode)
                         if (entry != null) {
-                            log("找到芯片 DA: hw=0x%04X regions=${'$'}{entry.regionCount}".format(entry.hwCode))
+                            log("找到芯片 DA: hw=0x%04X regions=%d".format(entry.hwCode, entry.regionCount))
                             val da1 = DaContainer.extractDa1(daBytes, entry)
                             val da2 = DaContainer.extractDa2(daBytes, entry)
-                            log("DA1=${'$'}{da1?.size ?: 0} DA2=${'$'}{da2?.size ?: 0}")
+                            log("DA1=${da1?.size ?: 0} DA2=${da2?.size ?: 0}")
                         } else log("DA 容器里没有 0x%04X".format(state.soc.daCode))
                     } catch (e: Exception) {
-                        log("DA 解析失败: ${'$'}{e.message}")
+                        log("DA 解析失败: ${e.message}")
                     }
                     if (state.soc.generation == "V6") {
                         log("使用 V6 (XML) 协议")
@@ -118,13 +118,11 @@ class MainActivity : AppCompatActivity() {
                             log("需要授权: ${if (hw.needAuth) "是" else "否"}")
                             if (hw.socId.isNotEmpty()) log("SoC ID: ${hw.socId.take(32)}")
                         } else log("BROM GET-HW-INFO 无响应（可能不支持 XML）")
-                        // 2) DA 层：会话 + 支持命令
-                        if (v6.cmdStart()) {
-                            log("V6 会话建立 ✓")
-                            val sup = v6.hostSupportedCommands()
-                            log("支持命令: ${sup.take(200)}")
-                            v6.cmdEnd()
-                        } else log("V6 CMD:START 失败")
+                        // 2) 尝试等 DA 的 CMD:START（DA 未上传时会超时，正常）
+                        log("等待 DA CMD:START（若未上传 DA 会超时）...")
+                        if (v6.waitForDaStart(4000)) {
+                            log("DA 已就绪 ✓（初始化序列已发送）")
+                        } else log("DA 未就绪（需先上传 DA1）")
                     } else {
                         log("使用 V5 (XFlash) 协议")
                         val v5 = V5DaProtocol(state.port)

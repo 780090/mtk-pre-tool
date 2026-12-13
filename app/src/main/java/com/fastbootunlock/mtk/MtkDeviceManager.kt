@@ -45,12 +45,17 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
 
         val pl = PlProtocol(p)
         if (!pl.handshake()) {
+            p.close()
+            port = null
             return ConnectionState.Error("握手失败")
         }
         Log.i(TAG, "握手成功")
         protocol = pl
 
-        val hw = pl.getHwCode() ?: return ConnectionState.Error("读取芯片 ID 失败")
+        val hw = pl.getHwCode() ?: run {
+            p.close(); port = null
+            return ConnectionState.Error("读取芯片 ID 失败")
+        }
         val soc = SocTable.lookup(hw)
         Log.i(TAG, "芯片: ${soc.name} (0x%04X)".format(hw))
 

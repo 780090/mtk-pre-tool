@@ -145,9 +145,20 @@ class AndroidUsbPort private constructor(
         timeoutMs = ms
     }
 
+    /**
+     * 排空接收缓冲：最多 200ms，避免 Preloader 持续刷 READY 时死循环
+     */
     override fun flush() {
-        // UsbDeviceConnection 没有 flush；读空即可
-        while (readByteOrNull() != null) { /* drain */ }
+        val deadline = System.currentTimeMillis() + 200
+        val old = timeoutMs
+        timeoutMs = 20
+        try {
+            while (System.currentTimeMillis() < deadline) {
+                if (readByteOrNull() == null) break
+            }
+        } finally {
+            timeoutMs = old
+        }
     }
 
     override fun close() {
