@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.11
+ * MTK PreTool v6.12
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var connected = false
     private var soc: SocInfo? = null
     private var daBytesCache: ByteArray? = null
+    private var daCacheKey: String? = null
     @Volatile private var uploadBusy = false
     private val requested = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
     private val connecting = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -111,7 +112,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.11  [终端]\n"
+            text = "MTK PreTool v6.12  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -237,6 +238,7 @@ class MainActivity : AppCompatActivity() {
                         requested.clear()
                         soc = null
                         daBytesCache = null
+                    daCacheKey = null
                         runOnUiThread { btnStart.text = "监听中... (等待设备)" }
                     }
                 }
@@ -378,7 +380,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.11  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.12  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -508,12 +510,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadDa(bytes: ByteArray? = null): ByteArray? {
         if (bytes != null) return bytes
-        daBytesCache?.let { return it }
         val s = soc ?: run { term("未连接"); return null }
         val name = manager.daOverride ?: manager.daFileName(s)
+        val key = name
+        if (daCacheKey == key) daBytesCache?.let { return it }
         term("读取 DA: $name")
         val data = readFile(daUri, name) ?: return null
         daBytesCache = data
+        daCacheKey = key
+        term("DA 已加载: $name (${data.size} 字节)")
         return data
     }
 

@@ -99,6 +99,9 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
             progress("容器里没有芯片 0x%04X".format(soc.daCode))
             return false
         }
+        val r0chk = entry.regions.getOrNull(if (entry.regionCount == 2) 0 else 1)
+        if (r0chk != null && r0chk.length - r0chk.sigLen != r0chk.startOffset)
+            progress("警告: 容器条目自校验不符 len-sig=%d start=%d".format(r0chk.length - r0chk.sigLen, r0chk.startOffset))
         val da1 = DaContainer.extractDa1(daBytes, entry)
         val da2 = DaContainer.extractDa2(daBytes, entry)
         if (da1 == null) { progress("DA1 提取失败"); return false }
