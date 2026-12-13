@@ -792,67 +792,6 @@ class MainActivity : AppCompatActivity() {
         } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
-    private fun doSendPreloader() {
-        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
-        var data: ByteArray? = null
-        val plName = if (soc?.hwCode == 0x1236) "preloader_b.img" else "preloader_raw_b.img"
-        term("选用 preloader: $plName")
-        try { data = assets.open("fw/$plName").use { it.readBytes() } } catch (_: Exception) {}
-        if (data == null) {
-            val f = java.io.File("/sdcard/Download/DSH-Go/preloader_raw_b.img")
-            if (f.exists()) data = f.readBytes()
-        }
-        if (data == null) { term("缺 preloader（内置和外部都没有）"); return }
-        // 裁掉尾部零
-        var end = data.size
-        while (end > 0 && data[end - 1] == 0.toByte()) end--
-        data = data.copyOf(end)
-        term("preloader: ${data.size} 字节")
-
-        val addr = 0x00201000
-        port.setTimeout(5000)
-        try {
-            // 0xD7
-            port.write(byteArrayOf(0xD7.toByte()))
-            val e = port.readByteOrNull()
-            term("echo(0xD7)=${e?.let { "0x%02X".format(it) } ?: "无"}")
-            if (e == null) return
-            // 参数：addr + len + sig(0)
-            fun be(v: Int) = byteArrayOf(
-                ((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(),
-                ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte())
-            port.write(be(addr)); port.write(be(data.size)); port.write(be(0))
-            val back = try { port.readExact(8) } catch (ex: Exception) { null }
-            term("回显: ${back?.joinToString("") { "%02X".format(it) } ?: "超时"}")
-            if (back == null) return
-            // 数据
-            var off = 0
-            while (off < data.size) {
-                val n = minOf(0x2000, data.size - off)
-                port.write(data.copyOfRange(off, off + n))
-                off += n
-            }
-            port.write(ByteArray(0))
-            term("数据发送完成，等校验...")
-            port.setTimeout(10000)
-            val ck = try { port.readExact(4) } catch (ex: Exception) { null }
-            term("checksum: ${ck?.joinToString("") { "%02X".format(it) } ?: "超时"}")
-            val st = try { port.readExact(4) } catch (ex: Exception) { null }
-            term("status: ${st?.joinToString("") { "%02X".format(it) } ?: "超时"}")
-            if (st == null) return
-            // 跳转
-            port.write(byteArrayOf(0xD5.toByte()))
-            val e2 = port.readByteOrNull()
-            term("echo(0xD5)=${e2?.let { "0x%02X".format(it) } ?: "无"}")
-            port.write(be(addr))
-            val rb = try { port.readExact(4) } catch (ex: Exception) { null }
-            term("跳转回读: ${rb?.joinToString("") { "%02X".format(it) } ?: "超时"}")
-            term("若成功，设备应重枚举为 Preloader (PID 0x2000)")
-        } catch (e: Exception) {
-            term("pre 异常: ${e.message}")
-        } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
-    }
-
     private fun doVer() {
         val s = soc ?: run { term("未连接"); return }
         if (s.generation == "V6") {
