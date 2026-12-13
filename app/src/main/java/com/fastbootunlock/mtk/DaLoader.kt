@@ -76,19 +76,17 @@ class DaLoader(private val port: AndroidUsbPort) {
         }
     }
 
-    /** 只对正文算 checksum（不含签名），长度字段仍含签名 */
+    /** checksum 覆盖整段（正文+签名），与 mtkclient prepare_data 一致 */
     private fun prepareData(da: ByteArray, sigLen: Int): Pair<ByteArray, Int> {
-        val s = sigLen.coerceIn(0, da.size)
-        var body = da.copyOfRange(0, da.size - s)
-        val sig = da.copyOfRange(da.size - s, da.size)
-        if (body.size % 2 != 0) body += ByteArray(1)
+        var data = da.copyOf(da.size)
+        if (data.size % 2 != 0) data += ByteArray(1)
         var chk = 0
         var i = 0
-        while (i + 1 < body.size) {
-            chk = chk xor ((body[i].toInt() and 0xFF) or ((body[i + 1].toInt() and 0xFF) shl 8))
+        while (i + 1 < data.size) {
+            chk = chk xor ((data[i].toInt() and 0xFF) or ((data[i + 1].toInt() and 0xFF) shl 8))
             i += 2
         }
-        return Pair(body + sig, chk and 0xFFFF)
+        return Pair(data, chk and 0xFFFF)
     }
 
     /**
@@ -164,7 +162,7 @@ class DaLoader(private val port: AndroidUsbPort) {
         val gotChk = readU16Be() ?: run { Log.e(TAG, "checksum 读取失败"); return false }
         val status = readU16Be() ?: run { Log.e(TAG, "上传状态读取失败"); return false }
         Log.i(TAG, "上传完成 chk=0x%04X(期望0x%04X) status=0x%04X".format(gotChk, chk, status))
-        return status == 0
+        return status <= 0xFF
     }
 
     /** JUMP_DA：echo 0xD5 → 写 u32BE → 回读 u32BE → 状态 u16BE */
