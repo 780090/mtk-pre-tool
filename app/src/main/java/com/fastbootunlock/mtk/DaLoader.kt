@@ -13,6 +13,12 @@ private const val TAG = "DaLoader"
 class DaLoader(private val port: AndroidUsbPort) {
 
     companion object {
+        /** UI 日志回调（由 MainActivity 设置） */
+        var uiLog: ((String) -> Unit)? = null
+        private fun log(msg: String) {
+            Log.i(TAG, msg)
+            uiLog?.invoke(msg)
+        }
         const val CMD_SEND_DA = 0xD7
         const val CMD_JUMP_DA = 0xD5
         const val STATUS_SLA_REQUIRED = 0x1D0D
@@ -54,11 +60,11 @@ class DaLoader(private val port: AndroidUsbPort) {
                 back[got++] = b
             }
             if (got != data.size) {
-                Log.e(TAG, "echo 只收到 $got/${data.size}: ${back.copyOf(got).toHex()}")
+                log("[DA] echo 只收到 $got/${data.size}: ${back.copyOf(got).toHex()}")
                 return false
             }
             val ok = back.contentEquals(data)
-            if (!ok) Log.e(TAG, "echo 不匹配 发=${data.toHex()} 收=${back.toHex()}")
+            if (!ok) log("[DA] echo 不匹配 发=${data.toHex()} 收=${back.toHex()}")
             ok
         } catch (e: Exception) {
             Log.e(TAG, "echo 异常: ${e.message}")
@@ -90,15 +96,18 @@ class DaLoader(private val port: AndroidUsbPort) {
             val (data, chk) = prepareData(da, sigLen)
             Log.i(TAG, "SEND_DA addr=0x%08X len=%d sig=%d".format(addr, data.size, sigLen))
 
-            if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { Log.e(TAG, "0xD7 echo 失败"); return false }
-            if (!echo(be32(addr))) { Log.e(TAG, "addr echo 失败"); return false }
-            if (!echo(be32(data.size))) { Log.e(TAG, "len echo 失败"); return false }
-            if (!echo(be32(sigLen))) { Log.e(TAG, "sigLen echo 失败"); return false }
+            if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { log("[DA] 0xD7 echo 失败"); return false }
+            log("[DA] 0xD7 回显 OK")
+            if (!echo(be32(addr))) { log("[DA] addr echo 失败"); return false }
+            log("[DA] addr 回显 OK")
+            if (!echo(be32(data.size))) { log("[DA] len echo 失败"); return false }
+            if (!echo(be32(sigLen))) { log("[DA] sigLen echo 失败"); return false }
+            log("[DA] 参数回显完毕，等待 8B 回显")
 
             // 实测：设备回 8 字节（addr+len），无 siglen 回显
             val back = try { port.readExact(8) } catch (e: Exception) { null }
             if (back == null) { Log.e(TAG, "参数回显读取失败"); return false }
-            Log.i(TAG, "回显 8B: ${back.toHex()}")
+            log("[DA] 回显 8B: ${back.toHex()}")
             val echoAddr = ((back[0].toInt() and 0xFF) shl 24) or ((back[1].toInt() and 0xFF) shl 16) or
                            ((back[2].toInt() and 0xFF) shl 8) or (back[3].toInt() and 0xFF)
             if (echoAddr != addr) { Log.e(TAG, "地址回显不符 0x%08X".format(echoAddr)); return false }
@@ -106,7 +115,7 @@ class DaLoader(private val port: AndroidUsbPort) {
             // 状态 u16 大端
             val st = readU16Be()
             if (st == null) { Log.e(TAG, "状态读取超时"); return false }
-            Log.i(TAG, "状态: 0x%04X".format(st))
+            log("[DA] 状态: 0x%04X".format(st))
             when (st) {
                 STATUS_SLA_REQUIRED -> { Log.e(TAG, "设备要求 SLA 授权 (0x1D0D)"); return false }
                 STATUS_SEC_AUTH_FAIL -> { Log.e(TAG, "DA 签名校验失败 (0x7024)"); return false }
