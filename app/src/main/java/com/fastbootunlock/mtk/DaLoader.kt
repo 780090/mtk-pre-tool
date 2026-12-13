@@ -17,7 +17,7 @@ class DaLoader(private val port: AndroidUsbPort) {
         var uiLog: ((String) -> Unit)? = null
         private fun log(msg: String) {
             Log.i(TAG, msg)
-            uiLog?.invoke(msg)
+            runCatching { uiLog?.invoke(msg) }
         }
         const val CMD_SEND_DA = 0xD7
         const val CMD_JUMP_DA = 0xD5
@@ -141,7 +141,7 @@ class DaLoader(private val port: AndroidUsbPort) {
                     return false
                 }
             }
-            return uploadData(data, chk)
+            return uploadData(data, chk, sigLen)
         } catch (e: Exception) {
             log("[DA] sendDa 异常: ${e::class.java.simpleName}: ${e.message}")
             port.resetRx("sendDa 异常")
@@ -152,7 +152,7 @@ class DaLoader(private val port: AndroidUsbPort) {
     }
 
     /** 分块上传（512B/包，每 0x2000 补 ZLP，末尾 ZLP） */
-    private fun uploadData(data: ByteArray, chk: Int): Boolean {
+    private fun uploadData(data: ByteArray, chk: Int, sigLen: Int): Boolean {
         port.setTimeout(1500)
         val pending = port.rxPending()
         if (pending != 0) log("[DA] 警告: 数据阶段前有 $pending 字节残留（可能被当成 checksum）")
@@ -179,15 +179,21 @@ class DaLoader(private val port: AndroidUsbPort) {
         if (gotChk == null) {
             // len 语义若是「正文长度」，设备还在等最后 256 字节签名 → 补发再读
             log("[DA] 校验超时，补发签名长度字节后重试")
-            port.write(ByteArray(256))
+            val from = (data.size - sigLen).coerceAtLeast(0)
+            port.write(data, from, data.size - from)
             port.writeZlp()
             try { Thread.sleep(120) } catch (_: InterruptedException) {}
             gotChk = readU16Be()
         }
         if (gotChk == null) { log("[DA] checksum 读取失败（设备可能仍在等数据）"); return false }
         val status = readU16Be() ?: run { log("[DA] 上传状态读取失败"); return false }
-        Log.i(TAG, "上传完成 chk=0x%04X(期望0x%04X) status=0x%04X".format(gotChk, chk, status))
-        return status <= 0xFF
+        val chkBody = prepareData(data.copyOfRange(0, (data.size - sigLen).coerceAtLeast(0)), 0).second
+        log("[DA] 上传结束: 收chk=0x%04X 全段=0x%04X 正文=0x%04X diff=0x%04X st=0x%04X(%s)".format(
+            gotChk, chk, chkBody, gotChk xor chk, status,
+            if (status <= 0xFF) "OK" else errText(status)))
+        if (gotChk == chkBody) log("[DA] 提示: 设备 checksum 只算正文（不含签名）")
+        if (status > 0xFF) { log("[DA] 失败: 设备拒收 0x%04X (%s)".format(status, errText(status))); return false }
+        return true
     }
 
     /** JUMP_DA：echo 0xD5 → 写 u32BE → 回读 u32BE → 状态 u16BE */
