@@ -134,9 +134,7 @@ class DaLoader(private val port: AndroidUsbPort) {
             port.setTimeout(5000)
             // probe2 实测：必须分 3 段 4 字节写，一次写 12 字节设备不回显
             port.write(be32(addr))
-            Thread.sleep(10)
             port.write(be32(data.size))
-            Thread.sleep(10)
             port.write(be32(sigLen))
             val back = ByteArray(12)
             var got = 0

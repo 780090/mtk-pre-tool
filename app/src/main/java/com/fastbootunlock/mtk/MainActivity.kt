@@ -342,7 +342,8 @@ class MainActivity : AppCompatActivity() {
 命令:
  probe    BROM 探测（0xD8 / 0xD7 参数回显）
  probe2   0xD7 不回显模式（发参数直接读状态）
- probe3   0xD7 参数分3段写 → 读12字节回显
+ probe3   0xD7 参数分3段写(带间隔) → 读12字节
+ probe4   0xD7 参数3段连写(无间隔) → 逐段读4字节
  info     芯片/版本信息
  da       解析并显示 DA 容器
  upload   上传 DA1+DA2 并进入 DA 模式
@@ -370,6 +371,7 @@ class MainActivity : AppCompatActivity() {
             "probe" -> scope.launch { withExclusive { doProbe() } }
             "probe2" -> scope.launch { withExclusive { doProbe2() } }
             "probe3" -> scope.launch { withExclusive { doProbe3() } }
+            "probe4" -> scope.launch { withExclusive { doProbe4() } }
             else -> term("未知命令: $raw （help 查看）")
         }
     }
@@ -562,6 +564,31 @@ class MainActivity : AppCompatActivity() {
             term("12字节回显: ${if (sb.isEmpty()) "无" else sb}")
         } catch (e: Exception) {
             term("probe3 异常: ${e.message}")
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
+    }
+
+    /** probe4：3 段连写（无 sleep），然后分 3 次各读 4 字节，看设备到底回几段 */
+    private fun doProbe4() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        port.setTimeout(3000)
+        try {
+            port.write(byteArrayOf(0xD7.toByte()))
+            val e = port.readByteOrNull()
+            term("echo(0xD7) = ${e?.let { "0x%02X".format(it) } ?: "无"}")
+            if (e == null) return
+            // 三段连写，中间不 sleep（probe2 的成功方式）
+            port.write(byteArrayOf(0x00, 0x20, 0x00, 0x00))
+            port.write(byteArrayOf(0x00, 0x05, 0x60, 0xD8.toByte()))
+            port.write(byteArrayOf(0x00, 0x00, 0x01, 0x00))
+            for (k in 1..3) {
+                val b = try { port.readExact(4) } catch (ex: Exception) { null }
+                term("第${k}段: ${b?.joinToString("") { "%02X".format(it) } ?: "超时"}")
+                if (b == null) break
+            }
+        } catch (e: Exception) {
+            term("probe4 异常: ${e.message}")
         } finally {
             port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
         }
