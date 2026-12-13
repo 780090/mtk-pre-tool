@@ -529,6 +529,56 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
+    /**
+     * 回显型流程：每写一段就把回显排空，最后 0xD6 跳转
+     * （ramp 实验证实：发 512 字节会被回显 544 字节，且 BROM 仍能响应 0xFD）
+     */
+    fun sendPreloaderEchoDrain(file: ByteArray): Boolean {
+        port.setTimeout(5000)
+        try {
+            val len = sizeOf(file) ?: return run { log("[PRE13] 长度缺失"); false }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE13] 0xF1 无回显"); return false }
+            log("[PRE13] 0xF1 OK，总长=0x%X".format(len))
+
+            port.write(be32(FIRST_PACKET))
+            val e1 = port.readSome(4, 2000)
+            log("[PRE13] 首包长度回显 ${e1.size}B: ${e1.joinToString("") { "%02X".format(it) }}")
+
+            port.write(file.copyOfRange(0, FIRST_PACKET))
+            var d1 = drainToSilence(4096)
+            log("[PRE13] 首包回显排空 $d1 字节")
+
+            port.write(be32(len))
+            val e2 = port.readSome(4, 2000)
+            log("[PRE13] 总长回显 ${e2.size}B: ${e2.joinToString("") { "%02X".format(it) }}")
+
+            var off = FIRST_PACKET
+            while (off < len) {
+                val n = minOf(CHUNK2, len - off)
+                port.write(file, off, n)
+                off += n
+                val d = drainToSilence(0x20000)
+                if (d > 0) log("[PRE13] 进度 $off/$len 回显 $d")
+            }
+            log("[PRE13] 全部写完，最后排空")
+            val rest = drainToSilence(0x20000)
+            log("[PRE13] 尾部回显 $rest 字节")
+            return true
+        } catch (e: Exception) { log("[PRE13] 异常: ${e.message}"); return false }
+        finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
+    /** 一直读到连续 500ms 无数据为止，返回总字节数 */
+    private fun drainToSilence(cap: Int): Int {
+        var total = 0
+        var idle = 0
+        while (total < cap && idle < 2) {
+            val c = port.readSome(0x400, 500)
+            if (c.isEmpty()) idle++ else { idle = 0; total += c.size }
+        }
+        return total
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)
