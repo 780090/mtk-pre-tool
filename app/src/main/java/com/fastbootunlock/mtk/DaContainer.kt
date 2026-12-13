@@ -64,7 +64,7 @@ object DaContainer {
         if (magic != DA_MAGIC) {
             return DaContainerInfo(false, 0, emptyList(), "magic 错误: 0x%08X".format(magic))
         }
-        val daCount = le32(data, 100)
+        val daCount = le32(data, 104)  // magic 在 100, daCount 在 104
         Log.i(TAG, "容器有效: ${daCount} 个 DA 条目, ${data.size} 字节")
 
         val entries = mutableListOf<DaEntry>()
