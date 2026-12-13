@@ -20,9 +20,9 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
         private fun log(m: String) { Log.i(TAG, m); runCatching { uiLog?.invoke(m) } }
 
         const val BROM_PAYLOAD_ADDR = 0x100A00
-        const val SEND_PTR = 0x10288C
+        const val SEND_PTR = 0xEA64        // brom_config: send_ptr=(0x10288c,0xea64) → [0][1]
         const val WATCHDOG = 0x10007000
-        const val REG_ACCESS_PTR = 0xEF24
+        const val REG_ACCESS_PTR = 0xEF24   // brom_config: brom_register_access=(0xee6c,0xef24) → [0][1]
         const val ACK = 0xA1A2A3A4.toInt()
     }
 
@@ -91,8 +91,24 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
         return true
     }
 
+    /** 等价于 mtkclient fix_payload：按本机 watchdog/uart 打补丁并 4 字节对齐 */
+    fun fixPayload(src: ByteArray, watchdog: Int = WATCHDOG, uart: Int = 0x11002000): ByteArray {
+        var p = src.copyOf(src.size)
+        if (p.size >= 8) {
+            val ua = (p[p.size - 8].toInt() and 0xFF) or ((p[p.size - 7].toInt() and 0xFF) shl 8) or
+                    ((p[p.size - 6].toInt() and 0xFF) shl 16) or ((p[p.size - 5].toInt() and 0xFF) shl 24)
+            val wd = (p[p.size - 4].toInt() and 0xFF) or ((p[p.size - 3].toInt() and 0xFF) shl 8) or
+                    ((p[p.size - 2].toInt() and 0xFF) shl 16) or ((p[p.size - 1].toInt() and 0xFF) shl 24)
+            if (wd == 0x10007000) { val b = le32(watchdog); for (i in 0 until 4) p[p.size - 4 + i] = b[i] }
+            if (ua == 0x11002000) { val b = le32(uart); for (i in 0 until 4) p[p.size - 8 + i] = b[i] }
+        }
+        while (p.size % 4 != 0) p += 0
+        return p
+    }
+
     /** 发送 payload 并跳到它 */
-    fun runPayload(payload: ByteArray, payloadAddr: Int = BROM_PAYLOAD_ADDR): Boolean {
+    fun runPayload(payloadRaw: ByteArray, payloadAddr: Int = BROM_PAYLOAD_ADDR): Boolean {
+        val payload = fixPayload(payloadRaw)
         return try {
             log("读取 send_ptr ...")
             val ptr = read32(SEND_PTR + 0x00) ?: run { log("send_ptr 读取失败"); return false }
