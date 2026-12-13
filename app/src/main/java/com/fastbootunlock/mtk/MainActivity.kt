@@ -90,19 +90,27 @@ class MainActivity : AppCompatActivity() {
                 if (v != null) log("版本: hw=${v.first} sw=${v.second}")
                 log("\nDA 文件: ${manager.daFileName(state.soc)}")
                 log("准备就绪（DA 上传待启用）")
-                // M3: 尝试读分区表
+                // M3: 按代际选择协议
                 try {
-                    val v5 = V5DaProtocol(state.port)
-                    val pt = v5.getPacketLength()
-                    log("包长度: write=${pt.first} read=${pt.second}")
-                    val table = v5.getPartitionTable()
-                    if (table != null) {
-                        log("分区表读取成功: ${table.size} 字节")
+                    if (state.soc.generation == "V6") {
+                        log("使用 V6 (XML) 协议")
+                        val v6 = V6DaProtocol(state.port)
+                        if (v6.cmdStart()) {
+                            log("V6 会话建立 ✓")
+                            val table = v6.getPartitionTable()
+                            log("分区表响应: ${table?.length ?: 0} 字符")
+                        } else log("V6 CMD:START 失败")
                     } else {
-                        log("分区表读取失败")
+                        log("使用 V5 (XFlash) 协议")
+                        val v5 = V5DaProtocol(state.port)
+                        val pt = v5.getPacketLength()
+                        log("包长度: write=${pt.first} read=${pt.second}")
+                        val table = v5.getPartitionTable()
+                        if (table != null) log("分区表读取成功: ${table.size} 字节")
+                        else log("分区表读取失败")
                     }
                 } catch (e: Exception) {
-                    log("V5 协议测试失败: ${e.message}")
+                    log("协议测试失败: ${e.message}")
                 }
                 // M3: DA 上传（暂不自动执行，需要手动触发）
             }
