@@ -90,6 +90,7 @@ class MainActivity : AppCompatActivity() {
                 if (v != null) log("版本: hw=${v.first} sw=${v.second}")
                 log("\nDA 文件: ${manager.daFileName(state.soc)}")
                 log("准备就绪（DA 上传待启用）")
+                // M3: DA 上传（暂不自动执行，需要手动触发）
             }
             is ConnectionState.Error -> log("错误: ${state.message}")
             else -> log("未知状态")

@@ -17,7 +17,7 @@ object SocTable {
     /** 硬件代码 → SoC 信息 */
     private val TABLE: Map<Int, SocInfo> = listOf(
         // ===== 天玑 7 系 =====
-        SocInfo(0x6853, "Dimensity 720", "V5", 2020),
+        SocInfo(0x0996, "Dimensity 720", "V5", 2020),   // OPPO A72 实测值
         SocInfo(0x6833, "Dimensity 700", "V5", 2020),
         SocInfo(0x6855, "Dimensity 800U", "V5", 2020),
         SocInfo(0x6873, "Dimensity 800", "V5", 2020),
