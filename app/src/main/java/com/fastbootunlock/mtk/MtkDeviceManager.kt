@@ -128,6 +128,9 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         }
     }
 
+    /** 当前端口（终端命令用） */
+    fun activePortOrNull(): AndroidUsbPort? = port
+
     /** 断开 */
     fun disconnect() {
         port?.close()

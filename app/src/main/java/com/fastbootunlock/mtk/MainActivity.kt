@@ -5,14 +5,19 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.Typeface
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.InputType
 import android.util.Log
+import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -24,11 +29,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * MTK PreTool v3.1
- * 两种模式：
- *   ROOT   —— 用 su 读任意路径文件 / 设备信息
- *   普通   —— 仅通过 SAF 选择文件（无需权限）
- * 可选文件：DA 容器、刷机 XML
+ * MTK PreTool v3.2
+ * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
 
@@ -38,88 +40,132 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var usbManager: UsbManager
-    private lateinit var statusText: TextView
+    private lateinit var term: TextView
+    private lateinit var scroll: ScrollView
+    private lateinit var cmdInput: EditText
+    private lateinit var btnStart: Button
+    private lateinit var btnDa: Button
+    private lateinit var btnXml: Button
+    private lateinit var btnMode: Button
     private lateinit var manager: MtkDeviceManager
     private val scope = CoroutineScope(Dispatchers.IO)
 
     private var useRoot = false
     private var daUri: Uri? = null
     private var xmlUri: Uri? = null
+    private var running = false
+    private var connected = false
+    private var soc: SocInfo? = null
+    private var daBytesCache: ByteArray? = null
 
     private val pickDa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            daUri = uri
-            log("已选择 DA: ${queryName(uri)}")
-        }
+        if (uri != null) { daUri = uri; refreshButtons(); term("已选择 DA: ${queryName(uri)} (自定义)") }
     }
     private val pickXml = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            xmlUri = uri
-            log("已选择 XML: ${queryName(uri)}")
-        }
+        if (uri != null) { xmlUri = uri; refreshButtons(); term("已选择 XML: ${queryName(uri)}") }
     }
 
-    private val permissionReceiver = object : BroadcastReceiver() {
+    private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != ACTION_USB_PERMISSION) return
-            val dev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33)
-                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-            else @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-            if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) && dev != null) {
-                scope.launch { doConnect(dev) }
-            } else log("USB 权限被拒绝")
+            when (intent.action) {
+                ACTION_USB_PERMISSION -> {
+                    val dev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33)
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    else @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    if (granted && dev != null) scope.launch { doConnect(dev) } else term("USB 权限被拒绝")
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    val dev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33)
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    else @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    if (dev != null && dev.vendorId == 0x0E8D) {
+                        term("\n*** 检测到 MTK 设备接入: PID=0x%04X ***".format(dev.productId))
+                        requestOrConnect(dev)
+                    }
+                }
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        statusText = TextView(this).apply {
-            textSize = 13f
-            setPadding(36, 48, 36, 24)
-            text = "MTK PreTool v3.1\n模式: 普通（USB 授权）\n"
+        val mono = Typeface.MONOSPACE
+        term = TextView(this).apply {
+            typeface = mono
+            textSize = 11f
+            setTextColor(Color.parseColor("#33FF66"))
+            setBackgroundColor(Color.parseColor("#0A0A0A"))
+            setPadding(24, 24, 24, 24)
+            text = "MTK PreTool v3.2  [终端]\n"
         }
-        val btnRoot = Button(this).apply {
-            text = "切换 ROOT 模式"
+        scroll = ScrollView(this).apply { addView(term) }
+
+        btnMode = Button(this).apply {
+            text = "模式: 普通 (点击切 ROOT)"
             setOnClickListener {
                 useRoot = !useRoot
-                text = if (useRoot) "当前: ROOT 模式（点此切普通）" else "切换 ROOT 模式"
-                log("\n>> 模式: ${if (useRoot) "ROOT" else "普通"}")
+                text = if (useRoot) "模式: ROOT" else "模式: 普通 (点击切 ROOT)"
+                term(">> 切换到 ${if (useRoot) "ROOT" else "普通"} 模式")
             }
         }
-        val btnDa = Button(this).apply {
-            text = "选择 DA 文件"
-            setOnClickListener { pickDa.launch(arrayOf("*/*")) }
+        btnDa = Button(this).apply { text = "DA: 默认"; setOnClickListener { pickDa.launch(arrayOf("*/*")) } }
+        btnXml = Button(this).apply { text = "XML: 未选"; setOnClickListener { pickXml.launch(arrayOf("*/*")) } }
+        btnStart = Button(this).apply {
+            text = "开始"
+            setOnClickListener { if (!running) startListening() else term("已在运行中") }
         }
-        val btnXml = Button(this).apply {
-            text = "选择刷机 XML"
-            setOnClickListener { pickXml.launch(arrayOf("*/*")) }
+
+        cmdInput = EditText(this).apply {
+            hint = "输入命令后回车 (help 查看)"
+            typeface = mono
+            textSize = 12f
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+            setOnEditorActionListener { _, _, _ -> runCommand(text.toString()); text.clear(); true }
         }
-        val btnScan = Button(this).apply {
-            text = "扫描并连接设备"
-            setOnClickListener { scope.launch { scan() } }
-        }
+
+        val fileRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fileRow.addView(btnDa, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        fileRow.addView(btnXml, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(statusText)
-            addView(btnRoot)
-            addView(btnDa)
-            addView(btnXml)
-            addView(btnScan)
+            addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(btnMode)
+            addView(fileRow)
+            addView(btnStart)
+            addView(cmdInput)
         }
-        setContentView(ScrollView(this).apply { addView(root) })
+        setContentView(root)
 
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         manager = MtkDeviceManager(usbManager)
 
-        val filter = IntentFilter(ACTION_USB_PERMISSION)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(permissionReceiver, filter, RECEIVER_NOT_EXPORTED)
-        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(permissionReceiver, filter)
+        val filter = IntentFilter().apply {
+            addAction(ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, filter, RECEIVER_NOT_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(usbReceiver, filter)
     }
 
-    private fun log(msg: String) {
+    // ---------- UI 辅助 ----------
+
+    private fun term(msg: String) {
         Log.i(TAG, msg)
-        runOnUiThread { statusText.append("\n$msg") }
+        runOnUiThread {
+            term.append("\n$msg")
+            scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        }
+    }
+
+    private fun refreshButtons() {
+        runOnUiThread {
+            btnDa.text = if (daUri == null) "DA: 默认(自动选)" else "DA: ${queryName(daUri!!)}"
+            btnXml.text = if (xmlUri == null) "XML: 未选" else "XML: ${queryName(xmlUri!!)}"
+        }
     }
 
     private fun queryName(uri: Uri): String = try {
@@ -129,116 +175,159 @@ class MainActivity : AppCompatActivity() {
         } ?: "?"
     } catch (e: Exception) { uri.lastPathSegment ?: "?" }
 
-    /** 读文件：优先 SAF URI；否则按 ROOT/普通 模式读默认路径 */
-    private fun readFile(uri: Uri?, defaultName: String): ByteArray? {
-        if (uri != null) {
-            return try {
-                contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            } catch (e: Exception) {
-                log("读取所选文件失败: ${e.message}"); null
-            }
-        }
-        val dir = getExternalFilesDir("da") ?: filesDir
-        val f = File(dir, defaultName)
-        if (f.exists() && f.canRead()) return f.readBytes()
-        if (useRoot) {
-            return rootCat(f.absolutePath) ?: rootCat("/sdcard/Download/DSH-Go/mtk-da/$defaultName")
-        }
-        log("缺少 $defaultName（请用「选择 DA 文件」或放到 ${f.parent}）")
-        return null
+    // ---------- 开始 / 监听 ----------
+
+    private fun startListening() {
+        running = true
+        connected = false
+        btnStart.text = "监听中... (等待设备)"
+        term("\n=== 开始监听 USB ===")
+        term("模式: ${if (useRoot) "ROOT" else "普通"}")
+        term("DA: ${if (daUri == null) "默认(按芯片自动选)" else queryName(daUri!!)}")
+        term("XML: ${if (xmlUri == null) "未选(不启用)" else queryName(xmlUri!!)}")
+        term("请让目标机进入 BROM/Preloader 并接上 OTG")
+        scanOnce()
     }
 
-    /** su -c cat 读文件 */
-    private fun rootCat(path: String): ByteArray? {
-        return try {
-            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat '$path'"))
-            val data = p.inputStream.readBytes()
-            val err = p.errorStream.readBytes().toString(Charsets.UTF_8)
-            p.waitFor()
-            if (data.isEmpty()) {
-                if (err.isNotEmpty()) log("ROOT 读取失败: $err")
-                null
-            } else data
-        } catch (e: Exception) {
-            log("ROOT 执行失败: ${e.message}")
-            null
+    private fun scanOnce() {
+        scope.launch {
+            val devices = manager.scan()
+            if (devices.isEmpty()) {
+                term("当前无 MTK 设备，等待插入...")
+            } else {
+                devices.forEach { requestOrConnect(it) }
+            }
         }
     }
 
-    private fun scan() {
-        log("\n== 扫描 MTK 设备 ==")
-        val devices = manager.scan()
-        log("找到 ${devices.size} 个设备")
-        devices.forEach { dev ->
-            log("VID=0x%04X PID=0x%04X".format(dev.vendorId, dev.productId))
-            if (usbManager.hasPermission(dev)) scope.launch { doConnect(dev) }
-            else {
-                val pi = PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION).setPackage(packageName), PendingIntent.FLAG_MUTABLE)
-                usbManager.requestPermission(dev, pi)
-            }
+    private fun requestOrConnect(dev: UsbDevice) {
+        if (usbManager.hasPermission(dev)) {
+            scope.launch { doConnect(dev) }
+        } else {
+            val pi = PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION).setPackage(packageName), PendingIntent.FLAG_MUTABLE)
+            usbManager.requestPermission(dev, pi)
+            term("等待 USB 授权...")
         }
-        if (devices.isEmpty()) log("未找到设备\n检查 OTG 和目标是否在 BROM/preloader 模式")
     }
+
+    // ---------- 连接流程 ----------
 
     private fun doConnect(device: UsbDevice) {
-        log("\n== 连接设备 ==")
-        when (val state = manager.connect(device)) {
+        if (connected) return
+        term("\n=== 连接设备 ===")
+        when (val st = manager.connect(device)) {
             is ConnectionState.Connected -> {
-                log("握手成功 ✓")
-                log("芯片: ${state.soc.name}")
-                log("硬件代码: 0x%04X".format(state.hwCode))
-                log("代际: ${state.soc.generation}")
-                manager.readVersion()?.let { log("版本: hw=${it.first} sw=${it.second}") }
-                log("DA 文件: ${manager.daFileName(state.soc)}")
-
-                // DA 文件
-                val daBytes = readFile(daUri, manager.daFileName(state.soc)) ?: return
-                log("DA: ${daBytes.size} 字节")
-
-                val info = DaContainer.parse(daBytes)
-                log("DA 容器: ${info.daCount} 条目" + if (!info.valid) " (${info.error})" else "")
-                val entry = DaContainer.findEntry(daBytes, state.soc.daCode)
-                if (entry != null) {
-                    log("找到芯片 DA: hw=0x%04X regions=%d".format(entry.hwCode, entry.regionCount))
-                    log("DA1=${DaContainer.extractDa1(daBytes, entry)?.size ?: 0} DA2=${DaContainer.extractDa2(daBytes, entry)?.size ?: 0}")
-                } else log("容器里没有 0x%04X".format(state.soc.daCode))
-
-                // XML（若选了）
-                xmlUri?.let { u ->
-                    val xml = try { contentResolver.openInputStream(u)?.use { it.readBytes() } } catch (e: Exception) { null }
-                    if (xml != null) log("刷机 XML: ${xml.size} 字节 (${queryName(u)})")
-                }
-
-                // BROM 诊断
-                try { log("[BROM] GetTargetConfig: ${PlProtocol(state.port).getTargetConfig() ?: "无响应"}") }
-                catch (e: Exception) { log("[BROM] 异常: ${e.message}") }
-
-                // 上传 DA
-                log("\n=== 上传 DA ===")
-                if (!manager.uploadDa(daBytes, state.soc) { msg -> log("  $msg") }) {
-                    log("DA 上传失败 ✗"); return
-                }
-                log("DA 模式就绪 ✓")
-
-                try {
-                    if (state.soc.generation == "V6") {
-                        log("GET-DA-INFO: ${if (V6DaProtocol(state.port).getDaInfo()) "OK" else "无响应"}")
-                    } else {
-                        val v5 = V5DaProtocol(state.port)
-                        val pt = v5.getPacketLength()
-                        log("包长度: write=${pt.first} read=${pt.second}")
-                        log("DA 版本: ${v5.getDaVersion()}")
-                    }
-                } catch (e: Exception) { log("协议测试失败: ${e.message}") }
+                connected = true
+                soc = st.soc
+                runOnUiThread { btnStart.text = "已连接: ${st.soc.name}" }
+                term("握手成功 ✓")
+                term("芯片: ${st.soc.name}")
+                term("硬件代码: 0x%04X".format(st.hwCode))
+                term("代际: ${st.soc.generation}")
+                manager.readVersion()?.let { term("版本: hw=${it.first} sw=${it.second}") }
+                term("输入 help 查看命令")
             }
-            is ConnectionState.Error -> log("错误: ${state.message}")
-            else -> log("未知状态")
+            is ConnectionState.Error -> {
+                term("错误: ${st.message}")
+                running = false
+                runOnUiThread { btnStart.text = "开始" }
+            }
+            else -> {}
         }
+    }
+
+    // ---------- 终端命令 ----------
+
+    private fun runCommand(raw: String) {
+        val cmd = raw.trim().lowercase()
+        if (cmd.isEmpty()) return
+        term("> $raw")
+        when (cmd) {
+            "help" -> term("""
+命令:
+ info     芯片/版本信息
+ da       解析并显示 DA 容器
+ upload   上传 DA1+DA2 并进入 DA 模式
+ ver      V5: 读 DA 版本
+ gpt      V5: 读分区表
+ xml      显示已选 XML 信息
+ mode     ROOT/普通 切换
+ clear    清屏
+""".trimIndent())
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.2  [终端]\n" }
+            "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
+            "info" -> {
+                val s = soc ?: run { term("未连接"); return }
+                term("芯片: ${s.name} hw=0x%04X da=0x%04X 代际=${s.generation}".format(s.hwCode, s.daCode))
+            }
+            "xml" -> {
+                val u = xmlUri ?: run { term("未选择 XML"); return }
+                val size = try { contentResolver.openInputStream(u)?.use { it.readBytes().size } } catch (e: Exception) { -1 }
+                term("XML: ${queryName(u)} (${size} 字节)")
+            }
+            "da" -> scope.launch { doParseDa(showOnly = true) }
+            "upload" -> scope.launch { doUploadDa() }
+            "ver" -> scope.launch { doVer() }
+            "gpt" -> scope.launch { doGpt() }
+            else -> term("未知命令: $raw （help 查看）")
+        }
+    }
+
+    private fun loadDa(bytes: ByteArray? = null): ByteArray? {
+        if (bytes != null) return bytes
+        daBytesCache?.let { return it }
+        val s = soc ?: run { term("未连接"); return null }
+        val name = manager.daOverride ?: manager.daFileName(s)
+        term("读取 DA: $name")
+        val data = readFile(daUri, name) ?: return null
+        daBytesCache = data
+        return data
+    }
+
+    private fun doParseDa(showOnly: Boolean) {
+        val data = loadDa() ?: return
+        val info = DaContainer.parse(data)
+        term("DA: ${data.size} 字节 | 容器 ${info.daCount} 条目" + if (!info.valid) " (${info.error})" else "")
+        val s = soc ?: return
+        val e = DaContainer.findEntry(data, s.daCode) ?: run {
+            term("容器里没有 0x%04X".format(s.daCode)); return
+        }
+        term("芯片条目 hw=0x%04X regions=%d".format(e.hwCode, e.regionCount))
+        e.regions.forEachIndexed { i, r ->
+            term("  r$i off=0x%X len=%d addr=0x%08X sig=%d".format(r.offset, r.length, r.addr, r.sigLen))
+        }
+        if (showOnly) return
+    }
+
+    private fun doUploadDa() {
+        val data = loadDa() ?: return
+        val s = soc ?: run { term("未连接"); return }
+        term("=== 上传 DA ===")
+        val ok = manager.uploadDa(data, s) { msg -> term("  $msg") }
+        term(if (ok) "DA 模式就绪 ✓" else "DA 上传失败 ✗")
+    }
+
+    private fun doVer() {
+        val s = soc ?: run { term("未连接"); return }
+        if (s.generation == "V6") {
+            term("GET-DA-INFO: ${if (V6DaProtocol(manager.activePortOrNull() ?: return).getDaInfo()) "OK" else "无响应"}")
+        } else {
+            val port = manager.activePortOrNull() ?: run { term("端口为空"); return }
+            term("DA 版本: ${V5DaProtocol(port).getDaVersion()}")
+        }
+    }
+
+    private fun doGpt() {
+        val s = soc ?: run { term("未连接"); return }
+        if (s.generation == "V6") { term("V6 请用 READ-PARTITION-TABLE（待实现）"); return }
+        val port = manager.activePortOrNull() ?: run { term("端口为空"); return }
+        val t = V5DaProtocol(port).getPartitionTable()
+        term(if (t != null) "分区表: ${t.size} 字节" else "分区表读取失败")
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        try { unregisterReceiver(permissionReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
         manager.disconnect()
     }
 }
