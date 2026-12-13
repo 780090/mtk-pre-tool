@@ -579,6 +579,44 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         return total
     }
 
+    /** 每写 512 字节就排空一次回显（设备逐包回显，不排空会撑爆 IN 端点） */
+    fun sendPreloaderPerPacket(file: ByteArray): Boolean {
+        port.setTimeout(5000)
+        try {
+            val len = sizeOf(file) ?: return run { log("[PRE14] 长度缺失"); false }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE14] 0xF1 无回显"); return false }
+            port.write(be32(FIRST_PACKET))
+            val e1 = port.readSome(4, 2000)
+            log("[PRE14] 长度回显 ${e1.size}B")
+
+            var off = 0
+            var packets = 0
+            while (off < FIRST_PACKET) {
+                val n = minOf(0x200, FIRST_PACKET - off)
+                port.write(file, off, n); off += n; packets++
+                val d = drainToSilence(4096)
+                if (packets <= 2) log("[PRE14] 首包第${packets}块 回显 $d")
+            }
+            log("[PRE14] 首包完成，回显合计已排空")
+
+            port.write(be32(len))
+            val e2 = port.readSome(4, 2000)
+            log("[PRE14] 总长回显 ${e2.size}B: ${e2.joinToString("") { "%02X".format(it) }}")
+
+            var lastLog = 0
+            while (off < len) {
+                val n = minOf(0x200, len - off)
+                port.write(file, off, n); off += n
+                drainToSilence(2048)
+                if (off - lastLog >= 0x10000) { lastLog = off; log("[PRE14] 进度 $off/$len") }
+            }
+            drainToSilence(8192)
+            log("[PRE14] 全部写完 $len 字节")
+            return true
+        } catch (e: Exception) { log("[PRE14] 异常: ${e.message}"); return false }
+        finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)
