@@ -155,6 +155,103 @@ class V6DaProtocol(private val port: MtkPort) {
     fun setHostInfo(info: String = ""): Boolean =
         sendCommand(buildDa("SET-HOST-INFO", if (info.isEmpty()) "" else "<info>$info</info>"))
 
+    // ---- 分区/闪存操作 ----
+    fun readPartitionTable(hostOffset: Long = 0x8000000, length: Int = 0x200000): Boolean =
+        sendCommand(buildDa("READ-PARTITION-TABLE",
+            "<host_mem_offset>0x%X</host_mem_offset><length>0x%X</length>".format(hostOffset, length)))
+
+    fun writePartition(partition: String, hostOffset: Long, length: Long): Boolean =
+        sendCommand(buildDa("WRITE-PARTITION",
+            "<partition>%s</partition>".format(partition) +
+            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
+
+    fun readPartition(partition: String, hostOffset: Long, length: Long): Boolean =
+        sendCommand(buildDa("READ-PARTITION",
+            "<partition>%s</partition>".format(partition) +
+            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
+
+    fun erasePartition(partition: String): Boolean =
+        sendCommand(buildDa("ERASE-PARTITION", "<partition>$partition</partition>"))
+
+    fun readFlash(addr: Long, length: Long): Boolean =
+        sendCommand(buildDa("READ-FLASH",
+            "<address>0x%X</address><length>0x%X</length>".format(addr, length)))
+
+    fun writeFlash(addr: Long, length: Long, hostOffset: Long): Boolean =
+        sendCommand(buildDa("WRITE-FLASH",
+            "<address>0x%X</address><length>0x%X</length>".format(addr, length) +
+            "<source_file>MEM://0x%X</source_file>".format(hostOffset)))
+
+    fun eraseFlash(addr: Long, length: Long): Boolean =
+        sendCommand(buildDa("ERASE-FLASH",
+            "<address>0x%X</address><length>0x%X</length>".format(addr, length)))
+
+    // ---- 安全（vivo 授权核心）----
+    /** 索要授权令牌（SECURITY-GET-AUTH-TOKEN）*/
+    fun securityGetAuthToken(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
+        sendCommand(buildDa("SECURITY-GET-AUTH-TOKEN",
+            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
+
+    /** 写入授权应答（SECURITY-WRITE-AUTH）*/
+    fun securityWriteAuth(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
+        sendCommand(buildDa("SECURITY-WRITE-AUTH",
+            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
+
+    /** 设置刷写策略（关闭/放开鉴权）*/
+    fun securitySetFlashPolicy(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
+        sendCommand(buildDa("SECURITY-SET-FLASH-POLICY",
+            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
+
+    /** 设置 AllInOne 签名 */
+    fun securitySetAllInOneSignature(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
+        sendCommand(buildDa("SECURITY-SET-ALLINONE-SIGNATURE",
+            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
+
+    /** 读设备固件安全信息（返回 SLA 挑战 rnd/hrid/socid）*/
+    fun securityGetDevFwInfo(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
+        sendCommand(buildDa("SECURITY-GET-DEV-FW-INFO",
+            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
+
+    /** 写私有证书 */
+    fun writePrivateCert(hostOffset: Long, length: Long): Boolean =
+        sendCommand(buildDa("WRITE-PRIVATE-CERT",
+            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
+
+    // ---- 信息查询 ----
+    fun getDaInfo(): Boolean = sendCommand(buildDa("GET-DA-INFO"))
+    fun getSysProperty(name: String = "ro.boot.verifiedbootstate"): Boolean =
+        sendCommand(buildDa("GET-SYS-PROPERTY", "<name>$name</name>"))
+    fun getDownloadedImageFeedback(): Boolean = sendCommand(buildDa("GET-DOWNLOADED-IMAGE-FEEDBACK"))
+    fun getHwInfo(hostOffset: Long = 0x8000000, length: Int = 0x200000): Boolean =
+        sendCommand(buildDa("GET-HW-INFO",
+            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
+
+    // ---- 调试/控制 ----
+    fun debugUfs(): Boolean = sendCommand(buildDa("DEBUG:UFS"))
+    fun debugDramRepair(hostOffset: Long = 0x10000, length: Int = 0x1000): Boolean =
+        sendCommand(buildDa("DEBUG:DRAM-REPAIR",
+            "<mem_offset>0x%X</mem_offset><mem_length>0x%X</mem_length>".format(hostOffset, length)))
+    fun ramTest(startAddr: Long = 0x4000000, length: Int = 0x100000): Boolean =
+        sendCommand(buildDa("RAM-TEST",
+            "<start_address>0x%X</start_address><length>0x%X</length>".format(startAddr, length)))
+    fun emmcControl(op: String): Boolean = sendCommand(buildDa("EMMC-CONTROL", "<operation>$op</operation>"))
+    fun setBootMode(mode: String = "testmode"): Boolean =
+        sendCommand(buildDa("SET-BOOT-MODE", "<mode>$mode</mode>"))
+    fun setRsc(hostOffset: Long, length: Long): Boolean =
+        sendCommand(buildDa("SET-RSC", "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
+    fun readEfuse(hostOffset: Long = 0x11EE0000, length: Int = 0x200): Boolean =
+        sendCommand(buildDa("READ-EFUSE",
+            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
+    fun writeEfuse(hostOffset: Long, length: Long): Boolean =
+        sendCommand(buildDa("WRITE-EFUSE",
+            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
+    fun reboot(disconnect: Boolean = false): Boolean =
+        sendCommand(buildDa("REBOOT", "<disconnect>${if (disconnect) "TRUE" else "FALSE"}</disconnect>"))
+    fun flashAll(): Boolean = sendCommand(buildDa("FLASH-ALL"))
+    fun fileSysOperation(op: String, path: String): Boolean =
+        sendCommand(buildDa("FILE-SYS-OPERATION",
+            "<operation>$op</operation><filename>$path</filename>"))
+
     fun bootTo(atAddr: Long, jmpAddr: Long, hostOffset: Long, length: Long): Boolean =
         sendCommand(buildDa("BOOT-TO",
             "<at_address>0x%X</at_address><jmp_address>0x%X</jmp_address>".format(atAddr, jmpAddr) +
@@ -163,10 +260,6 @@ class V6DaProtocol(private val port: MtkPort) {
     fun canHigherUsbSpeed(hostOffset: Long = 0x8000000, length: Long = 0x40): Boolean =
         sendCommand(buildDa("CAN-HIGHER-USB-SPEED",
             "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
-
-    fun readPartitionTable(hostOffset: Long, length: Int): Boolean =
-        sendCommand(buildDa("READ-PARTITION-TABLE",
-            "<host_mem_offset>0x%X</host_mem_offset><length>0x%X</length>".format(hostOffset, length)))
 
     fun readRegister(bitWidth: Int, baseAddr: Long, memOffset: Long): Boolean =
         sendCommand(buildDa("READ-REGISTER",
