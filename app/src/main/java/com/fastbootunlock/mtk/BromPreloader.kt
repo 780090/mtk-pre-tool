@@ -471,6 +471,64 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
+    /**
+     * 斜坡实验：F1 → 0x200 → ramp512 → 排空到静默 → 0xFD 探活
+     * 一次判定：回环 or 校验 or 固定状态
+     */
+    fun rampProbe(): Boolean {
+        port.setTimeout(5000)
+        try {
+            val ramp = ByteArray(FIRST_PACKET) { (it and 0xFF).toByte() }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[RAMP] 0xF1 无回显"); return false }
+            port.write(be32(FIRST_PACKET))
+            val e = port.readSome(4, 2000)
+            log("[RAMP] 长度回显 ${e.size}B: ${e.joinToString("") { "%02X".format(it) }}")
+
+            port.write(ramp)
+            log("[RAMP] 已发斜坡 512 字节，开始排空到静默")
+
+            val all = java.io.ByteArrayOutputStream()
+            var reads = 0
+            while (reads < 12) {
+                val c = port.readSome(0x200, 500)
+                if (c.isEmpty()) break
+                all.write(c)
+                log("[RAMP] 读 ${c.size}B: ${c.take(16).joinToString("") { "%02X".format(it) }}${if (c.size > 16) "..." else ""}")
+                reads++
+                if (all.size() >= 2048) break
+            }
+            val total = all.toByteArray()
+            log("[RAMP] 排空合计 ${total.size} 字节")
+            val ref = checksum(ramp)
+            log("[RAMP] 斜坡 xor16=0x%04X".format(ref))
+            if (total.size > FIRST_PACKET) {
+                val trailer = total.copyOfRange(FIRST_PACKET, total.size)
+                log("[RAMP] trailer ${trailer.size}B: ${trailer.take(16).joinToString("") { "%02X".format(it) }}")
+                log("[RAMP] → 有 trailer：检查它是否随 payload 变化")
+            } else if (total.size == FIRST_PACKET) {
+                log("[RAMP] → 恰好 512 字节回显，无 trailer（纯回环）")
+            } else {
+                log("[RAMP] → 回显不完整 ${total.size}/512")
+            }
+
+            // 探活：0xFD 读芯片码
+            log("[RAMP] 发送 0xFD 探活")
+            port.write(byteArrayOf(0xFD.toByte()))
+            val hw = port.readSome(4, 1500)
+            log("[RAMP] 0xFD 应答 ${hw.size}B: ${hw.joinToString("") { "%02X".format(it) }}")
+            if (hw.size == 4) {
+                val code = ((hw[0].toInt() and 0xFF) shl 24) or ((hw[1].toInt() and 0xFF) shl 16) or
+                        ((hw[2].toInt() and 0xFF) shl 8) or (hw[3].toInt() and 0xFF)
+                log("[RAMP] 芯片码 0x%04X → BROM 已回到命令循环".format(code ushr 16))
+            } else {
+                log("[RAMP] 0xFD 无应答 → BROM 仍卡在接收态")
+            }
+            return total.size >= FIRST_PACKET
+        } catch (ex: Exception) {
+            log("[RAMP] 异常: ${ex.message}"); return false
+        } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)

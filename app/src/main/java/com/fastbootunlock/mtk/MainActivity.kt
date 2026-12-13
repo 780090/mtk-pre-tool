@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v7.1
+ * MTK PreTool v7.2
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v7.1  [终端]\n"
+            text = "MTK PreTool v7.2  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -415,7 +415,8 @@ class MainActivity : AppCompatActivity() {
  pre8     同 pre7 但每 0x2000 插 ZLP
  pre10    SPFT 原序（首包 0x200 + 双次回显）
  pre11    首包后先排空数据回显，再读校验/状态
- bypass   运行 kamakiri 漏洞绕过 DAA（OPPO 等有签名的机器）
+ bypass   运行 kamakiri 漏洞绕过 DAA
+ ramp     斜坡实验：判定 0xF1 是回环/校验/固定状态
  plen     诊断：发任意长度值看回显是否跟随（plen 300）
  re       强制目标机复位（跳到地址 0；旧名 tgtreset 也可用）
  parts    列出分区（需先进 DA 模式）
@@ -431,7 +432,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v7.1  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v7.2  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -476,6 +477,7 @@ class MainActivity : AppCompatActivity() {
             "pre10" -> scope.launch { withExclusive { doPre10() } }
             "pre11" -> scope.launch { withExclusive { doPre11() } }
             "bypass" -> scope.launch { doBypass() }
+            "ramp" -> scope.launch { doRamp() }
             "plen" -> scope.launch { withExclusive { doProbeLen() } }
             "re" -> scope.launch { doTargetReset() }
             "tgtreset" -> scope.launch { doTargetReset() }
@@ -808,6 +810,16 @@ class MainActivity : AppCompatActivity() {
             if (!bp.sendPreloaderNoWait(file)) { portDirty = true; term("上传失败 —— 拔插重试"); return@withExclusive }
             if (!bp.jump()) { term("跳转失败"); return@withExclusive }
             term("已跳转，等待重枚举 0x22D9:0006 / 0x0E8D:2000")
+        }
+    }
+
+    private fun doRamp() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val bp = BromPreloader(port)
+        BromPreloader.uiLog = { msg -> term(msg) }
+        withExclusive {
+            bp.wdtOff()
+            bp.rampProbe()
         }
     }
 
