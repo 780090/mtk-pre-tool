@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.23
+ * MTK PreTool v6.24
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -128,7 +128,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.23  [终端]\n"
+            text = "MTK PreTool v6.24  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -407,6 +407,8 @@ class MainActivity : AppCompatActivity() {
  pre3     先发长度+数据，再读回显（回显滞后型）
  pre4     SPFT 顺序：0x200 + 回显(等3s) + 校验 + 状态
  pre5     同上但首包长度传总长
+ reboot   重启本机（需要 root）
+ tgtreset 强制目标机复位（跳到地址 0）
  parts    列出分区（需先进 DA 模式）
  dump     读分区：dump 名称 或 dump 序号
  flash    刷分区：flash 名称（选文件后写入）
@@ -420,7 +422,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.23  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.24  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -458,6 +460,8 @@ class MainActivity : AppCompatActivity() {
             "pre3" -> scope.launch { withExclusive { doSendPreloaderEchoAfter() } }
             "pre4" -> scope.launch { withExclusive { doPreStd(0x200, 3000) } }
             "pre5" -> scope.launch { withExclusive { doPreStd(0x6291C, 3000) } }
+            "reboot" -> doRebootHost()
+            "tgtreset" -> scope.launch { doTargetReset() }
             "parts" -> scope.launch { withExclusive { doListParts() } }
             "dump" -> scope.launch { withExclusive { doDumpPart() } }
             "flash" -> scope.launch { withExclusive { doFlashPart() } }
@@ -848,6 +852,27 @@ class MainActivity : AppCompatActivity() {
             if (!bp.jump()) { term("跳转被拒/超时"); return@withExclusive }
             term("已跳转，等设备重枚举（0x22D9:0006 优先，其次 0x0E8D:2000）")
         }
+    }
+
+    /** 重启本机（应用运行的这台手机），需要 root */
+    private fun doRebootHost() {
+        if (!useRoot) { term("需要 ROOT 模式"); return }
+        term("正在重启本机...")
+        try {
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "reboot"))
+            p.waitFor()
+        } catch (e: Exception) {
+            term("重启失败: ${e.message}")
+        }
+    }
+
+    /** 强制目标机复位：向地址 0 执行 JUMP_DA，BROM 会复位器件 */
+    private fun doTargetReset() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val loader = DaLoader(port)
+        term("发送 JUMP_DA → 0x00000000（强制目标复位）...")
+        val ok = loader.jumpDa(0)
+        term(if (ok) "已发送，目标应复位" else "复位命令无回应（设备可能已断开，属正常）")
     }
 
     // ---------- 分区操作（需 DA 模式） ----------
