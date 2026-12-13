@@ -143,12 +143,21 @@ class PlProtocol(private val port: MtkPort) {
      *   read_u16_be()          → 读 2 字节硬件代码（大端）
      *   status_ok              → 读 1 字节状态（0=OK）
      */
+    /**
+     * 读取硬件代码
+     * 权威实现 (mtkclient mtk_preloader.get_hwcode):
+     *   sendcmd(0xFD, 4) → unpack(">HH") → (hwcode, hwver)
+     * 注意：共 4 字节，无额外状态字节
+     */
     fun getHwCode(): Int? {
         return try {
-            if (!echoCmd(MtkCommand.GetHwCode.code)) return null
-            val b = port.readExact(2)
+            if (!echoCmd(MtkCommand.GetHwCode.code)) {
+                Log.e(TAG, "0xFD echo 失败")
+                return null
+            }
+            val b = port.readExact(4)
             val hw = ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
-            if (!checkStatus()) return null
+            hwVer = ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF)
             hw
         } catch (e: Exception) {
             Log.e(TAG, "getHwCode 失败: ${e.message}")
@@ -156,42 +165,22 @@ class PlProtocol(private val port: MtkPort) {
         }
     }
 
-    /** echo 命令字节：发命令 + 读 1 字节回显 */
-    private fun echoCmd(cmd: Int): Boolean {
-        try {
-            port.writeByte(cmd.toByte())
-            val resp = port.readByteOrNull() ?: return false
-            return resp == cmd.toByte()
-        } catch (e: Exception) {
-            Log.e(TAG, "echoCmd 失败: ${e.message}")
-            return false
-        }
-    }
-
-    /** 读状态字节，返回是否 OK（0）*/
-    private fun checkStatus(): Boolean {
-        val st = port.readByteOrNull()
-        if (st == null) return false
-        if (st != 0.toByte()) {
-            Log.w(TAG, "命令状态异常: 0x%02X".format(st))
-            return false
-        }
-        return true
-    }
+    /** 最近一次读到的硬件版本 */
+    var hwVer: Int = 0
+        private set
 
     /**
-     * 读取版本信息
-     * 协议: echo([0xFC],1) → 3× u16be → status
+     * 读取硬件/软件版本
+     * 权威实现: sendcmd(0xFC, 8) → unpack(">HHHH") → (hw_sub, hw_ver, sw_ver, _)
      */
     fun getHwSwVer(): Triple<Int, Int, Int>? {
         return try {
             if (!echoCmd(MtkCommand.GetHwSwVer.code)) return null
-            val b = port.readExact(6)
+            val b = port.readExact(8)
             val hwSub = ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
-            val hwVer = ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF)
-            val swVer = ((b[4].toInt() and 0xFF) shl 8) or (b[5].toInt() and 0xFF)
-            if (!checkStatus()) return null
-            Triple(hwSub, hwVer, swVer)
+            val hwV = ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF)
+            val swV = ((b[4].toInt() and 0xFF) shl 8) or (b[5].toInt() and 0xFF)
+            Triple(hwSub, hwV, swV)
         } catch (e: Exception) {
             Log.e(TAG, "getHwSwVer 失败: ${e.message}")
             null
