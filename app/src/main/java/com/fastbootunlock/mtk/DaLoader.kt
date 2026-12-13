@@ -132,7 +132,12 @@ class DaLoader(private val port: AndroidUsbPort) {
 
             val params = be32(addr) + be32(data.size) + be32(sigLen)
             port.setTimeout(5000)
-            port.write(params)
+            // probe2 实测：必须分 3 段 4 字节写，一次写 12 字节设备不回显
+            port.write(be32(addr))
+            Thread.sleep(10)
+            port.write(be32(data.size))
+            Thread.sleep(10)
+            port.write(be32(sigLen))
             val back = ByteArray(12)
             var got = 0
             while (got < 12) {

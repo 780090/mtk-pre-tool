@@ -342,6 +342,7 @@ class MainActivity : AppCompatActivity() {
 命令:
  probe    BROM 探测（0xD8 / 0xD7 参数回显）
  probe2   0xD7 不回显模式（发参数直接读状态）
+ probe3   0xD7 参数分3段写 → 读12字节回显
  info     芯片/版本信息
  da       解析并显示 DA 容器
  upload   上传 DA1+DA2 并进入 DA 模式
@@ -368,6 +369,7 @@ class MainActivity : AppCompatActivity() {
             "gpt" -> scope.launch { withExclusive { doGpt() } }
             "probe" -> scope.launch { withExclusive { doProbe() } }
             "probe2" -> scope.launch { withExclusive { doProbe2() } }
+            "probe3" -> scope.launch { withExclusive { doProbe3() } }
             else -> term("未知命令: $raw （help 查看）")
         }
     }
@@ -535,6 +537,31 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             term("probe2 异常: ${e.message}")
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
+    }
+
+    /** probe3：0xD7 → 分3段写参数 → 读满12字节回显（复刻 probe2 唯一成功方式） */
+    private fun doProbe3() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        port.setTimeout(5000)
+        try {
+            port.write(byteArrayOf(0xD7.toByte()))
+            val e = port.readByteOrNull()
+            term("echo(0xD7) = ${e?.let { "0x%02X".format(it) } ?: "无"}")
+            if (e == null) return
+            port.write(byteArrayOf(0x00, 0x20, 0x00, 0x00)); Thread.sleep(10)
+            port.write(byteArrayOf(0x00, 0x05, 0x60, 0xD8.toByte())); Thread.sleep(10)
+            port.write(byteArrayOf(0x00, 0x00, 0x01, 0x00))
+            val sb = StringBuilder()
+            for (i in 0 until 12) {
+                val b = port.readByteOrNull() ?: break
+                sb.append("%02X".format(b))
+            }
+            term("12字节回显: ${if (sb.isEmpty()) "无" else sb}")
+        } catch (e: Exception) {
+            term("probe3 异常: ${e.message}")
         } finally {
             port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
         }
