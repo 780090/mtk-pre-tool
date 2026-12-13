@@ -215,8 +215,9 @@ class PlProtocol(private val port: MtkPort) {
                 return null
             }
             port.setTimeout(2000)
-            val b = port.readExact(8)
-            b.joinToString("") { "%02X".format(it) }
+            val cfg = port.readExact(4)
+            val st = try { port.readExact(2) } catch (e: Exception) { ByteArray(2) }
+            cfg.joinToString("") { "%02X".format(it) } + " st=" + st.joinToString("") { "%02X".format(it) }
         } catch (e: Exception) {
             Log.w(TAG, "getTargetConfig: ${e.message}")
             null
@@ -230,6 +231,8 @@ class PlProtocol(private val port: MtkPort) {
      * MTKAuthBypassTool 等工具靠这个把设备"钉住"
      */
     fun stayStill(): Boolean {
+        // BROM 下 0x80 是 dead-loop/reset，只在 Preloader 模式使用
+        if (port.connectionType != ConnectionType.PRELOADER) return false
         return try {
             echoCmd(MtkCommand.StayStill.code)
         } catch (e: Exception) {

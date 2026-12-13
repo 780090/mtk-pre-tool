@@ -15,6 +15,10 @@ android {
         versionCode = 1
         versionName = "1.0"
     }
+    androidResources {
+        noCompress += listOf("bin", "img")
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false

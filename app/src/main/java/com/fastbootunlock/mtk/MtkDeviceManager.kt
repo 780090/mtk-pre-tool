@@ -40,7 +40,7 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
     fun connect(device: UsbDevice): ConnectionState {
         android.util.Log.i("MtkDeviceManager", "connect() deviceId=${device.deviceId} pid=0x%04X".format(device.productId))
         // 先释放旧连接，避免 fd 泄漏
-        try { port?.close() } catch (_: Exception) {}
+        try { port?.let { p0 -> p0.transaction { p0.close() } } } catch (_: Exception) {}
         port = null
         protocol = null
         val p = AndroidUsbPort.open(usbManager, device)
@@ -111,14 +111,7 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         val addr1 = r1!!.addr
         val sig1 = r1!!.sigLen
         var okSend = p.transaction { loader.sendDa(da1, addr1, sig1) }
-        if (!okSend) {
-            progress("DA1 首次失败，重新握手后重试")
-            val re = try { protocol?.handshake() ?: false } catch (e: Exception) { false }
-            if (re) {
-                Thread.sleep(300)
-                okSend = p.transaction { loader.sendDa(da1, addr1, sig1) }
-            }
-        }
+        // 失败不再重试（BROM 处于半命令态，重试会灌垃圾）
         if (!okSend) { progress("DA1 上传失败"); return false }
         progress("DA1 上传完成，跳转中...")
         if (!p.transaction { loader.jumpDa(addr1) }) { progress("跳转失败"); return false }

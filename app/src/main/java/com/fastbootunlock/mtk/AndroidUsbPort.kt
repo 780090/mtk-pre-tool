@@ -33,7 +33,7 @@ class AndroidUsbPort private constructor(
     override val connectionType: ConnectionType,
 ) : MtkPort {
 
-    private var timeoutMs: Long = MtkTimeouts.MAX_TIMEOUT
+    @Volatile private var timeoutMs: Long = MtkTimeouts.MAX_TIMEOUT
 
     /** 端口级互斥锁：命令事务持锁，keep-alive 用 tryLock 让路 */
     private val ioLock = java.util.concurrent.locks.ReentrantLock()
@@ -127,13 +127,16 @@ class AndroidUsbPort private constructor(
     private fun writeLocked(data: ByteArray) {
         // 零长度包 = ZLP，必须真的发一次空 bulkTransfer
         if (data.isEmpty()) {
-            connection.bulkTransfer(epOut, ByteArray(0), 0, 0, 30)
+            // ZLP：用 1 字节缓冲 + length=0（空数组在 JNI 侧是 NULL，部分 ROM 直接 -1）
+            val z = ByteArray(1)
+            val r = connection.bulkTransfer(epOut, z, 0, 0, 100)
+            if (r < 0) Log.w(TAG, "ZLP 发送失败 r=$r")
             return
         }
         var offset = 0
         while (offset < data.size) {
             val remaining = data.size - offset
-            val chunk = if (remaining > 16384) 16384 else remaining
+            val chunk = if (remaining > 512) 512 else remaining
             val sent = connection.bulkTransfer(epOut, data, offset, chunk, timeoutMs.toInt())
             if (sent <= 0) {
                 throw IOException("bulkTransfer 写失败: sent=$sent, offset=$offset/${data.size}")
@@ -204,6 +207,11 @@ class AndroidUsbPort private constructor(
     }
 
     override fun close() {
+        ioLock.lock()
+        try { closeLocked() } finally { ioLock.unlock() }
+    }
+
+    private fun closeLocked() {
         try {
             connection.releaseInterface(iface)
         } catch (_: Exception) {}

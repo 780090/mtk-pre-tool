@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v5.4
+ * MTK PreTool v6.0
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var connected = false
     private var soc: SocInfo? = null
     private var daBytesCache: ByteArray? = null
+    @Volatile private var uploadBusy = false
     private val requested = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
     private val connecting = java.util.concurrent.atomic.AtomicBoolean(false)
     private var pollJob: kotlinx.coroutines.Job? = null
@@ -110,7 +111,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v5.4  [终端]\n"
+            text = "MTK PreTool v6.0  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -238,8 +239,8 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread { btnStart.text = "监听中... (等待设备)" }
                     }
                 }
-                // 设备集合变化（含同 PID 重枚举）也允许重连
-                if (cur != lastSet) connected = false
+                // 仅当设备真的消失才允许重连
+                if (cur.isEmpty() && lastSet.isNotEmpty()) connected = false
                 lastSet = cur
                 kotlinx.coroutines.delay(500)
             }
@@ -325,16 +326,15 @@ class MainActivity : AppCompatActivity() {
                 val t0 = System.currentTimeMillis()
                 scope.launch {
                     try {
-                        term("等待 2 秒后用 0xFD 唤醒通道...")
-                        kotlinx.coroutines.delay(2000)
+                        // 先在锁外把 DA 读好（22MB inflate 很慢，别占着端口）
+                        val pre = try { loadDa() } catch (e: Exception) { null }
+                        if (pre == null) { term("DA 文件读取失败"); return@launch }
+                        term("DA 已预载: ${pre.size} 字节")
                         withExclusive {
                             val pl = manager.protocolOrNull()
                             val hw = try { pl?.getHwCode() } catch (e: Exception) { null }
-                            term("唤醒 0xFD: ${hw?.let { "0x%04X".format(it) } ?: "失败"}")
-                            if (hw != null) {
-                                Thread.sleep(200)
-                                doUploadDa()
-                            } else term("通道无法唤醒，请拔插重试")
+                            term("通道自检 0xFD: ${hw?.let { "0x%04X".format(it) } ?: "失败"}")
+                            if (hw != null) doUploadDa(pre) else term("通道不可用，请拔插重试")
                         }
                     }
                     finally { term("upload 流程耗时 ${System.currentTimeMillis() - t0} ms") }
@@ -374,7 +374,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v5.4  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.0  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -424,7 +424,13 @@ class MainActivity : AppCompatActivity() {
 
     /** 读文件顺序：SAF 选择 > 内置 assets > app 目录 > root */
     private fun readFile(uri: Uri?, defaultName: String): ByteArray? {
-        // 内置资源优先（打包进 APK，永不缺文件）
+        // 用户自选优先
+        if (uri != null) {
+            try {
+                contentResolver.openInputStream(uri)?.use { return it.readBytes() }
+            } catch (e: Exception) { term("读取所选文件失败: ${e.message}") }
+        }
+        // 其次内置资源
         try {
             val a = assets.open("fw/$defaultName")
             val b = a.use { it.readBytes() }
@@ -520,8 +526,14 @@ class MainActivity : AppCompatActivity() {
         if (showOnly) return
     }
 
-    private fun doUploadDa() {
-        val data = loadDa() ?: return
+    private fun doUploadDa(preloaded: ByteArray? = null) {
+        if (uploadBusy) { term("上传进行中"); return }
+        uploadBusy = true
+        try { doUploadDaInner(preloaded) } finally { uploadBusy = false }
+    }
+
+    private fun doUploadDaInner(preloaded: ByteArray?) {
+        val data = preloaded ?: loadDa() ?: return
         val s = soc ?: run { term("未连接"); return }
         term("=== 上传 DA ===")
         val ok = manager.uploadDa(data, s) { msg -> term("  $msg") }
