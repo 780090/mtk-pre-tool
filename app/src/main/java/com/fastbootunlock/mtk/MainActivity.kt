@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.12
+ * MTK PreTool v6.13
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -112,7 +112,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.12  [终端]\n"
+            text = "MTK PreTool v6.13  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -380,7 +380,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.12  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.13  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -719,7 +719,32 @@ class MainActivity : AppCompatActivity() {
         } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
-    /** 上传 preloader 到 0x201000 并跳转（BROM→Preloader 模式） */
+    /** 上传 preloader（MMM 容器原样，sig=0）到 0x201000 并跳转 */
+    private fun doSendPreloader() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val name = if (soc?.daCode == 0x1236) "preloader_b.img" else "preloader_raw_b.img"
+        var data: ByteArray? = null
+        try { data = assets.open("fw/$name").use { it.readBytes() } } catch (_: Exception) {}
+        if (data == null) { term("缺 preloader（内置无 $name）"); return }
+        var d = data
+        var end2 = d.size
+        while (end2 > 0 && d[end2 - 1] == 0.toByte()) end2--
+        d = d.copyOf(end2)
+        term("preloader: $name ${d.size} 字节（裁尾零后）")
+
+        // MT6853: pl 装载地址按 brom_config 用 0x201000
+        val addr = 0x00201000
+        val loader = DaLoader(port)
+        term("发送 preloader → 0x%08X sig=0".format(addr))
+        withExclusive {
+            val ok = loader.sendDa(d, addr, 0)
+            if (!ok) { term("preloader 发送失败"); return@withExclusive }
+            term("preloader 已发送，跳转...")
+            if (!loader.jumpDa(addr)) { term("跳转失败"); return@withExclusive }
+            term("已跳转，等待设备重枚举为 Preloader(0x2000)...")
+        }
+    }
+
     /** sec：读目标配置与 SOC_ID，判断是否需要授权 */
     private fun doSec() {
         val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
