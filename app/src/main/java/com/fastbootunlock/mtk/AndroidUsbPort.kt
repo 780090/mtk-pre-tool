@@ -228,7 +228,7 @@ class AndroidUsbPort private constructor(
             if (n <= 0) {
                 val buf = rxBuf.toByteArray()
                 rxBuf.reset()
-                throw IOException("读失败 n=$n 已缓冲=${buf.size()}/$size" +
+                throw IOException("读失败 n=$n 已缓冲=${buf.size()} 目标=$size" +
                     (if (buf.isNotEmpty()) " 残留=" + buf.take(16).joinToString("") { "%02X".format(it) } else ""))
             }
         }
