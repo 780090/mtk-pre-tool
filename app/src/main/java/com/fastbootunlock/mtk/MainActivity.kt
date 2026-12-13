@@ -524,7 +524,7 @@ class MainActivity : AppCompatActivity() {
             if (e == null) return
             // 0x00200000 / 0x560D8 / 0x100 直发
             port.write(byteArrayOf(0x00, 0x20, 0x00, 0x00))
-            port.write(byteArrayOf(0x00, 0x05, 0x60, 0xD8))
+            port.write(byteArrayOf(0x00, 0x05, 0x60, 0xD8.toByte()))
             port.write(byteArrayOf(0x00, 0x00, 0x01, 0x00))
             val b = try { port.readExact(4) } catch (ex: Exception) { null }
             term("状态: ${b?.joinToString("") { "%02X".format(it) } ?: "无响应"}")
