@@ -176,6 +176,35 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
         return inSram
     }
 
+    /** 扫描寄存器访问 resume 基址：逐个试，看 0xDA 是否能回显 */
+    fun scanRegBase(from: Int, to: Int, step: Int = 4): Int? {
+        var base = from
+        var tried = 0
+        while (base <= to) {
+            val okCtrl = try {
+                // 该基址下做一组溢出
+                for (i in 0..2) kamakiri2(base + 5 + i)
+                for (i in 0..2) kamakiri2(base - 2 - i)
+                true
+            } catch (e: Exception) { false }
+            if (!okCtrl) { log("[SCAN] 控制传输失败 @0x%X，停止".format(base)); return null }
+
+            // 探 0xDA
+            val hit = try {
+                port.write(byteArrayOf(0xDA.toByte()))
+                val b = port.readByteOrNull()
+                b != null && (b.toInt() and 0xFF) == 0xDA
+            } catch (e: Exception) { false }
+
+            tried++
+            if (hit) { log("[SCAN] ★ 命中 0x%X（试了 %d 个）".format(base, tried)); return base }
+            if (tried % 16 == 0) log("[SCAN] 已试 %d 个，当前 0x%X".format(tried, base))
+            base += step
+        }
+        log("[SCAN] 扫描完 %d 个基址，无命中".format(tried))
+        return null
+    }
+
     fun runPayload(payloadRaw: ByteArray, payloadAddr: Int = BROM_PAYLOAD_ADDR): Boolean {
         val payload = fixPayload(payloadRaw)
         return try {

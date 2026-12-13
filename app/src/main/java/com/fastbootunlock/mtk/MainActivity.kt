@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v8.6
+ * MTK PreTool v8.7
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v8.6  [终端]\n"
+            text = "MTK PreTool v8.7  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -424,6 +424,7 @@ class MainActivity : AppCompatActivity() {
  pre17    同 pre16，但每 512 字节补 ZLP
  raw      执行 seq.txt 指令序列（免编译）
  kaddr    设置寄存器基址（kaddr EE6C / kaddr EF24）
+ kscan    扫描寄存器基址范围（kscan EE00 F000）
  pre18    0xD7 + 每包后读回显
  plen     诊断：发任意长度值看回显是否跟随（plen 300）
  re       强制目标机复位（跳到地址 0；旧名 tgtreset 也可用）
@@ -440,7 +441,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v8.6  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v8.7  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -492,6 +493,7 @@ class MainActivity : AppCompatActivity() {
             "pre16" -> scope.launch { withExclusive { doPre16() } }
             "pre17" -> scope.launch { withExclusive { doPre17() } }
             "raw" -> scope.launch { doRawSeq() }
+            "kscan" -> scope.launch { doKscan() }
             "kaddr" -> {
                 val v = lastArg ?: "EF24"
                 val f = java.io.File("/sdcard/Download/DSH-Go/kaddr.txt")
@@ -1014,6 +1016,23 @@ class MainActivity : AppCompatActivity() {
             if (!bp.sendPreloaderEchoDrain(raw.copyOf(size))) { portDirty = true; term("失败 —— 拔插重试"); return@withExclusive }
             if (!bp.jump()) { term("跳转失败"); return@withExclusive }
             term("已跳转，等待重枚举 0x22D9:0006 / 0x0E8D:2000")
+        }
+    }
+
+    private fun doKscan() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val args = lastArg
+        val from = args?.toIntOrNull(16) ?: 0xEE00
+        val to = 0xF000
+        term("扫描寄存器基址 0x%X ~ 0x%X".format(from, to))
+        val kam = Kamakiri(port.rawConnection(), port)
+        Kamakiri.uiLog = { msg -> term(msg) }
+        withExclusive {
+            val hit = kam.scanRegBase(from, to)
+            if (hit != null) {
+                java.io.File("/sdcard/Download/DSH-Go/kaddr.txt").writeText("%X".format(hit))
+                term("已自动写入 kaddr.txt = 0x%X，请再跑 bypass".format(hit))
+            } else term("没扫到，可能需要换扫描范围")
         }
     }
 
