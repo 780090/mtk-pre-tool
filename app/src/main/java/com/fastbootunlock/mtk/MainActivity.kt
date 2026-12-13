@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v8.4
+ * MTK PreTool v8.5
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v8.4  [终端]\n"
+            text = "MTK PreTool v8.5  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -423,6 +423,7 @@ class MainActivity : AppCompatActivity() {
  pre16    0xD7 发 preloader 正文（去 0xF0 头）+ 0xD5
  pre17    同 pre16，但每 512 字节补 ZLP
  raw      执行 seq.txt 指令序列（免编译）
+ kaddr    设置寄存器基址（kaddr EE6C / kaddr EF24）
  pre18    0xD7 + 每包后读回显
  plen     诊断：发任意长度值看回显是否跟随（plen 300）
  re       强制目标机复位（跳到地址 0；旧名 tgtreset 也可用）
@@ -439,7 +440,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v8.4  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v8.5  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -491,6 +492,12 @@ class MainActivity : AppCompatActivity() {
             "pre16" -> scope.launch { withExclusive { doPre16() } }
             "pre17" -> scope.launch { withExclusive { doPre17() } }
             "raw" -> scope.launch { doRawSeq() }
+            "kaddr" -> {
+                val v = lastArg ?: "EF24"
+                val f = java.io.File("/sdcard/Download/DSH-Go/kaddr.txt")
+                f.parentFile?.mkdirs(); f.writeText(v)
+                term("已设置寄存器基址: 0x${v.removePrefix("0x").removePrefix("0X")}（下次 bypass 生效）")
+            }
             "pre18" -> scope.launch { withExclusive { doPre18() } }
             "plen" -> scope.launch { withExclusive { doProbeLen() } }
             "re" -> scope.launch { doTargetReset() }
@@ -865,6 +872,28 @@ class MainActivity : AppCompatActivity() {
                 if (line.isEmpty() || line.startsWith("#")) return@forEachIndexed
                 try {
                     when {
+                        line.startsWith("CI:") || line.startsWith("CO:") -> {
+                            val p2 = line.substring(3).split(":")
+                            val reqType = p2[0].toInt(16)
+                            val request = p2[1].toInt(16)
+                            val value = p2[2].toInt(16)
+                            val index = p2[3].toInt(16)
+                            if (line.startsWith("CI:")) {
+                                val len = p2[4].toInt()
+                                val buf = ByteArray(len)
+                                val n = port.rawConnection().controlTransfer(reqType, request, value, index, buf, 0, len, 2000)
+                                term("[RAW] CI n=$n: ${buf.joinToString("") { "%02X".format(it) }}")
+                            } else {
+                                val hex = p2[4].replace(" ", "")
+                                val buf = ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+                                val n = port.rawConnection().controlTransfer(reqType, request, value, index, buf, 0, buf.size, 2000)
+                                term("[RAW] CO 发送 ${buf.size}B n=$n")
+                            }
+                        }
+                        line.startsWith("H:") -> {
+                            val ep = line.removePrefix("H:").toInt(16)
+                            port.clearHalt(ep); term("[RAW] clearHalt 0x%02X".format(ep))
+                        }
                         line == "Z" -> { port.writeZlp(); term("[RAW] ZLP") }
                         line.startsWith("D:") -> {
                             val ms = line.removePrefix("D:").toLong()

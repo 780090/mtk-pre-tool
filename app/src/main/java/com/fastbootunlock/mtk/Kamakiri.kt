@@ -29,6 +29,8 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
     }
 
     private var linecode: ByteArray? = null
+    /** 寄存器访问指针基址，可由 /sdcard/Download/DSH-Go/kaddr.txt 覆盖 */
+    var regPtrBase: Int = REG_PTR
 
     private fun be32(v: Int) = byteArrayOf(
         ((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(),
@@ -79,9 +81,9 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
     private var lastOverflowWrite = 0
 
     private fun armDa(addr: Int) {
-        for (i in 0..2) kamakiri2(REG_PTR + 5 + i)          // +5,+6,+7
-        if (addr < 0x40) for (i in 0..3) kamakiri2(REG_PTR - 2 - i)   // -2..-5
-        else for (i in 0..2) kamakiri2(REG_PTR - 2 - i)              // -2,-3,-4
+        for (i in 0..2) kamakiri2(regPtrBase + 5 + i)          // +5,+6,+7
+        if (addr < 0x40) for (i in 0..3) kamakiri2(regPtrBase - 2 - i)   // -2..-5
+        else for (i in 0..2) kamakiri2(regPtrBase - 2 - i)              // -2,-3,-4
         port.clearHalt(port.outEndpointAddress())
         port.clearHalt(port.inEndpointAddress())
         Thread.sleep(50)
@@ -180,6 +182,15 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
         val payload = fixPayload(payloadRaw)
         return try {
             if (lc() == null) { log("linecode 读取失败，放弃"); return false }
+            runCatching {
+                val f = java.io.File("/sdcard/Download/DSH-Go/kaddr.txt")
+                if (f.exists()) {
+                    val s = f.readText().trim().removePrefix("0x").removePrefix("0X")
+                    val v = s.toInt(16)
+                    if (v != regPtrBase) { regPtrBase = v; log("使用 kaddr.txt 基址 0x%X".format(v)) }
+                }
+            }
+            log("寄存器访问基址 = 0x%X".format(regPtrBase))
             val ptr = probeSendPtr() ?: run { log("send_ptr 探测失败"); return false }
             val ptrSend = ptr + 8
             log("send_ptr=0x%08X → 改写 0x%08X".format(ptr, ptrSend))
