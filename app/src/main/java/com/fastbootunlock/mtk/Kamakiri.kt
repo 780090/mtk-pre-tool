@@ -47,6 +47,7 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
         linecode?.let { return it }
         val b = ByteArray(7)
         val n = try { conn.controlTransfer(0xA1, 0x21, 0, 0, b, 0, 7, 2000) } catch (e: Exception) { -1 }
+        log("GET_LINE_CODING(0xA1,0x21) n=$n 内容=${b.joinToString("") { "%02X".format(it) }}")
         if (n != 7) { log("GET_LINE_CODING 失败 n=$n"); return null }
         val out = ByteArray(8)
         System.arraycopy(b, 0, out, 0, 7)
@@ -63,9 +64,11 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
             System.arraycopy(l, 0, buf, 0, 8)
             val a = le32(addr)
             System.arraycopy(a, 0, buf, 8, 4)
-            conn.controlTransfer(0x21, 0x20, 0, 0, buf, 0, 12, 2000)
+            val w = conn.controlTransfer(0x21, 0x20, 0, 0, buf, 0, 12, 2000)
+            if (addr == REG_PTR + 5) log("溢出写 addr=0x%X → w=$w".format(addr))
             // GET_DESCRIPTOR 会 STALL —— 这是触发点，之后必须清 STALL，否则后续 bulk 全 -1
-            conn.controlTransfer(0x80, 0x06, 0x02FF, 0, ByteArray(9), 0, 9, 2000)
+            val g = conn.controlTransfer(0x80, 0x06, 0x02FF, 0, ByteArray(9), 0, 9, 2000)
+            if (addr == REG_PTR + 5) log("触发 GET_DESCRIPTOR → g=$g")
             port.clearHalt(port.outEndpointAddress())
             port.clearHalt(port.inEndpointAddress())
             true
@@ -83,7 +86,9 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
     private fun regAccess(address: Int, length: Int, data: ByteArray?, mode: Int): ByteArray? {
         return try {
             port.write(byteArrayOf(0xDA.toByte()))
-            if ((port.readByteOrNull()?.toInt() ?: 0) and 0xFF != 0xDA) { log("0xDA echo 失败"); return null }
+            val ech = port.readByteOrNull()
+            val ev = (ech?.toInt() ?: -1) and 0xFF
+            if (ev != 0xDA) { log("0xDA echo=$ev（期望 0xDA）"); if (ev < 0) return null }
             fun echo32(v: Int): Boolean {
                 port.write(be32(v))
                 val r = port.readExact(4)
