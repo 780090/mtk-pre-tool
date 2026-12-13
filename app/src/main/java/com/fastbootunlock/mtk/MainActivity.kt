@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * MTK PreTool v3.4
+ * MTK PreTool v3.5
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -57,6 +57,11 @@ class MainActivity : AppCompatActivity() {
     private var connected = false
     private var soc: SocInfo? = null
     private var daBytesCache: ByteArray? = null
+    private val requested = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+    private val connecting = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var pollJob: kotlinx.coroutines.Job? = null
+    private var monitorJob: kotlinx.coroutines.Job? = null
+    private var keepAliveJobRef: kotlinx.coroutines.Job? = null
 
     private val pickDa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { daUri = uri; refreshButtons(); term("已选择 DA: ${queryName(uri)} (自定义)") }
@@ -98,7 +103,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v3.4  [终端]\n"
+            text = "MTK PreTool v3.5  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -190,15 +195,15 @@ class MainActivity : AppCompatActivity() {
         term("XML: ${if (xmlUri == null) "未选(不启用)" else queryName(xmlUri!!)}")
         term("请让目标机进入 BROM/Preloader 并接上 OTG")
         scanOnce()
-        startPollLoop()
-        startMonitor()
+        pollJob?.cancel(); pollJob = startPollLoop()
+        monitorJob?.cancel(); monitorJob = startMonitor()
     }
 
     /** 实时监视：每秒检查设备列表，掉线/上线都提示 */
-    private fun startMonitor() {
-        scope.launch {
+    private fun startMonitor(): kotlinx.coroutines.Job {
+        return scope.launch {
             var lastSet = mutableSetOf<String>()
-            var keepAliveJob: kotlinx.coroutines.Job? = null
+
             repeat(3600) {
                 if (!running) return@launch
                 val devs = manager.scan()
@@ -213,12 +218,14 @@ class MainActivity : AppCompatActivity() {
                         }))
                     }
                     devs.forEach { requestOrConnect(it) }
-                    if (keepAliveJob == null) keepAliveJob = startKeepAlive()
+                    if (keepAliveJobRef == null || keepAliveJobRef?.isActive != true) keepAliveJobRef = startKeepAlive()
                 }
                 if (removed.isNotEmpty()) {
                     if (cur.isEmpty()) {
                         term("○ 设备已断开")
                         connected = false
+                        manager.disconnect()
+                        requested.clear()
                         soc = null
                         daBytesCache = null
                         runOnUiThread { btnStart.text = "监听中... (等待设备)" }
@@ -238,7 +245,10 @@ class MainActivity : AppCompatActivity() {
             while (running) {
                 kotlinx.coroutines.delay(1000)
                 if (manager.protocolOrNull() == null) { kotlinx.coroutines.delay(500); continue }
-                val ok = try { pl.stayStill() } catch (e: Exception) { false }
+                val port = manager.activePortOrNull()
+                if (port == null || port.exclusive) continue   // 命令进行中，跳过本次保活
+                port.beginExclusive()
+                val ok = try { pl.stayStill() } catch (e: Exception) { false } finally { port.endExclusive() }
                 if (!ok) { fails++; if (fails == 3) term("⚠ keep-alive 连续失败，设备可能已掉线") }
                 else fails = 0
             }
@@ -246,8 +256,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 每 2 秒扫描一次，直到连上 */
-    private fun startPollLoop() {
-        scope.launch {
+    private fun startPollLoop(): kotlinx.coroutines.Job {
+        return scope.launch {
             repeat(300) {
                 if (connected || !running) return@launch
                 val devs = manager.scan()
@@ -271,11 +281,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestOrConnect(dev: UsbDevice) {
         if (usbManager.hasPermission(dev)) {
-            scope.launch { doConnect(dev) }
-        } else {
+            if (connecting.compareAndSet(false, true)) {
+                scope.launch {
+                    try { doConnect(dev) } finally { connecting.set(false) }
+                }
+            }
+            return
+        }
+        // 同一设备只请求一次，避免弹窗风暴
+        if (requested.add(dev.deviceId)) {
             val pi = PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION).setPackage(packageName), PendingIntent.FLAG_MUTABLE)
             usbManager.requestPermission(dev, pi)
-            term("等待 USB 授权...")
+            term("等待 USB 授权(仅一次)...")
         }
     }
 
@@ -323,7 +340,7 @@ class MainActivity : AppCompatActivity() {
  mode     ROOT/普通 切换
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.4  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.5  [终端]\n" }
             "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
             "info" -> {
                 val s = soc ?: run { term("未连接"); return }
@@ -335,9 +352,9 @@ class MainActivity : AppCompatActivity() {
                 term("XML: ${queryName(u)} (${size} 字节)")
             }
             "da" -> scope.launch { doParseDa(showOnly = true) }
-            "upload" -> scope.launch { doUploadDa() }
-            "ver" -> scope.launch { doVer() }
-            "gpt" -> scope.launch { doGpt() }
+            "upload" -> scope.launch { withExclusive { doUploadDa() } }
+            "ver" -> scope.launch { withExclusive { doVer() } }
+            "gpt" -> scope.launch { withExclusive { doGpt() } }
             else -> term("未知命令: $raw （help 查看）")
         }
     }
@@ -378,6 +395,14 @@ class MainActivity : AppCompatActivity() {
             term("ROOT 执行失败: ${e.message}")
             null
         }
+    }
+
+    /** 命令期间独占端口，keep-alive 自动让路 */
+    private fun withExclusive(block: () -> Unit) {
+        val p = manager.activePortOrNull()
+        if (p == null) { term("端口未连接"); return }
+        p.beginExclusive()
+        try { block() } finally { p.endExclusive() }
     }
 
     private fun loadDa(bytes: ByteArray? = null): ByteArray? {

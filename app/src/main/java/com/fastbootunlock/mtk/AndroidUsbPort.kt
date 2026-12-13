@@ -35,6 +35,14 @@ class AndroidUsbPort private constructor(
 
     private var timeoutMs: Long = MtkTimeouts.MAX_TIMEOUT
 
+    /** true 表示正在进行一条完整命令交互，keep-alive 必须让路 */
+    @Volatile
+    var exclusive: Boolean = false
+        private set
+
+    fun beginExclusive() { exclusive = true }
+    fun endExclusive() { exclusive = false }
+
     companion object {
         private const val MTK_VID = 0x0E8D
         private const val PID_BROM = 0x0003
