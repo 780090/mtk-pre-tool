@@ -206,6 +206,37 @@ class V5DaProtocol(private val port: MtkPort) {
         return st == 0
     }
 
+    /** 发送原始数据包（头部 type=1 + 负载），带状态校验 */
+    fun sendData(data: ByteArray): Boolean {
+        send(data)
+        val st = status()
+        if (st != 0) {
+            Log.e(TAG, "sendData 状态异常: 0x%X".format(st))
+            return false
+        }
+        return true
+    }
+
+    /**
+     * 跳转并加载 DA2
+     * 参考 mtkclient xflash_lib.boot_to:
+     *   BOOT_TO → status==0 → u64LE addr + u64LE len → 数据 → status
+     */
+    fun bootTo(addr: Long, data: ByteArray, waitMs: Long = 500): Boolean {
+        sendCmd(V5Cmd.BOOT_TO)
+        if (status() != 0) { Log.e(TAG, "BOOT_TO 状态非 0"); return false }
+        val param = ByteArray(16)
+        for (i in 0 until 8) param[i] = ((addr ushr (i * 8)) and 0xFF).toByte()
+        val len = data.size.toLong()
+        for (i in 0 until 8) param[8 + i] = ((len ushr (i * 8)) and 0xFF).toByte()
+        sendParams(listOf(param))
+        if (!sendData(data)) return false
+        try { Thread.sleep(waitMs) } catch (_: InterruptedException) {}
+        val st = status()
+        Log.i(TAG, "BOOT_TO(0x%08X) 最终状态: 0x%X".format(addr, st))
+        return true
+    }
+
     /** 读取分区表原始数据（GPT）*/
     fun getPartitionTable(): ByteArray? = try {
         val r = sendDevCtrl(V5Cmd.GET_PARTITION_TBL_CATA)

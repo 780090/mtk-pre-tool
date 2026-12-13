@@ -72,18 +72,64 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         else -> "MTK_DA_V5.bin"  // 老芯片先用 V5
     }
 
-    /** 上传 DA（M3 核心，谨慎调用） */
-    fun uploadDa(context: Context, soc: SocInfo): Boolean {
-        val p = port ?: return false
+    /**
+     * 上传 DA 并进入 DA 模式（完整流程）
+     *
+     * 1. 读 assets DA 容器 → 解析 → 按 soc.daCode 找条目
+     * 2. 提取 DA1（regions[1]）→ sendDa → jumpDa
+     * 3. V5: 读 0xC0 → SYNC → SETUP_ENV → SETUP_HW_INIT → bootTo(DA2)
+     *    V6: 等 CMD:START → 初始化序列
+     */
+    fun uploadDa(context: Context, soc: SocInfo, progress: (String) -> Unit = {}): Boolean {
+        val p = port ?: run { progress("端口未连接"); return false }
         val daName = daFileName(soc)
         val daBytes = try {
             context.assets.open("da/$daName").readBytes()
         } catch (e: Exception) {
-            Log.e(TAG, "读取 DA assets 失败: ${e.message}")
+            progress("读取 $daName 失败: ${e.message}")
             return false
         }
-        Log.i(TAG, "DA: $daName (${daBytes.size} 字节), 目标: ${soc.name}")
-        return DaLoader(p).uploadAndBoot(daBytes)
+        progress("DA 容器: ${daBytes.size} 字节")
+
+        val entry = DaContainer.findEntry(daBytes, soc.daCode)
+        if (entry == null) {
+            progress("容器里没有芯片 0x%04X".format(soc.daCode))
+            return false
+        }
+        val da1 = DaContainer.extractDa1(daBytes, entry)
+        val da2 = DaContainer.extractDa2(daBytes, entry)
+        if (da1 == null) { progress("DA1 提取失败"); return false }
+        val r1 = entry.regions.getOrNull(if (entry.regionCount == 2) 0 else 1)
+        val r2 = entry.regions.getOrNull(if (entry.regionCount == 2) 1 else 2)
+        progress("DA1=${da1.size} @0x%08X sig=%d".format(r1?.addr ?: 0, r1?.sigLen ?: 0))
+
+        val loader = DaLoader(p)
+        // DA1
+        if (!loader.sendDa(da1, r1!!.addr, r1.sigLen)) { progress("DA1 上传失败"); return false }
+        progress("DA1 上传完成，跳转中...")
+        if (!loader.jumpDa(r1.addr)) { progress("跳转失败"); return false }
+
+        return when (soc.generation) {
+            "V6" -> {
+                if (!loader.bootDaV6()) { progress("V6 DA 启动失败"); return false }
+                progress("V6 DA 已启动 ✓")
+                true
+            }
+            else -> {
+                if (!loader.bootDaV5()) { progress("V5 DA1 启动失败"); return false }
+                progress("DA1 已启动 ✓")
+                if (da2 != null && r2 != null) {
+                    val v5 = V5DaProtocol(p)
+                    progress("上传 DA2 (${da2.size} 字节) → 0x%08X".format(r2.addr))
+                    if (!v5.bootTo(r2.addr.toLong() and 0xFFFFFFFFL, da2)) {
+                        progress("DA2 上传失败")
+                        return false
+                    }
+                    progress("DA2 已加载 ✓")
+                }
+                true
+            }
+        }
     }
 
     /** 断开 */
