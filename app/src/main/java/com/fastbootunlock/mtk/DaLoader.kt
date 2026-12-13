@@ -109,6 +109,9 @@ class DaLoader(private val port: AndroidUsbPort) {
      * （不同 BROM 版本对 SEND_DA 参数的回显行为不同）
      */
     fun sendDa(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
+        if (sendDaNoStatus(da1, addr, sigLen)) return true
+        Log.w(TAG, "noStatus 模式失败，回退 read8 模式")
+        drainQuiet(300)
         if (sendDaRead8(da1, addr, sigLen)) return true
         Log.w(TAG, "read8 模式失败，回退流水线模式")
         drainQuiet(300)
@@ -122,7 +125,49 @@ class DaLoader(private val port: AndroidUsbPort) {
     }
 
     /**
-     * 实测最佳模式（probe4 证据）：
+     * 实测最佳模式（probe5 证据）：
+     *   写 0xD7 → 读回显 → 连写 addr/len/sig → 读 8 字节回显(addr+len)
+     *   → 直接上传数据（本设备没有前置状态字）→ 读 checksum + status
+     */
+    private fun sendDaNoStatus(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
+        saveTimeout()
+        port.setTimeout(5000)
+        try {
+            val (data, chk) = prepareData(da1, sigLen)
+            if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { Log.e(TAG, "[NS] 0xD7 echo 失败"); return false }
+            port.write(be32(addr))
+            port.write(be32(data.size))
+            port.write(be32(sigLen))
+
+            val back = ByteArray(8)
+            var got = 0
+            while (got < 8) {
+                val b = port.readByteOrNull() ?: break
+                back[got++] = b
+            }
+            Log.i(TAG, "[NS] 回显 $got/8: ${back.copyOf(got).toHex()}")
+            if (got < 8) { drainQuiet(200); return false }
+            val echoAddr = ((back[0].toInt() and 0xFF) shl 24) or ((back[1].toInt() and 0xFF) shl 16) or
+                           ((back[2].toInt() and 0xFF) shl 8) or (back[3].toInt() and 0xFF)
+            val echoLen = ((back[4].toInt() and 0xFF) shl 24) or ((back[5].toInt() and 0xFF) shl 16) or
+                          ((back[6].toInt() and 0xFF) shl 8) or (back[7].toInt() and 0xFF)
+            if (echoAddr != addr) { Log.e(TAG, "[NS] 地址不符"); drainQuiet(200); return false }
+            if (echoLen != data.size) Log.w(TAG, "[NS] 长度回显 %d != %d".format(echoLen, data.size))
+
+            // 直接上传（本设备无前置状态字）
+            Log.i(TAG, "[NS] 开始上传 ${data.size} 字节")
+            port.setTimeout(10000)
+            return uploadData(data, chk)
+        } catch (e: Exception) {
+            Log.e(TAG, "[NS] 异常: ${e.message}")
+            return false
+        } finally {
+            port.setTimeout(savedTimeout)
+        }
+    }
+
+    /**
+     * 实测模式（probe4 证据）：
      *   写 0xD7 → 读回显 → 连写 addr/len/sig → 读 8 字节回显(addr+len) → 读 4 字节状态
      *   设备不回显 siglen，只回 addr + len
      */
