@@ -344,6 +344,7 @@ class MainActivity : AppCompatActivity() {
  probe2   0xD7 不回显模式（发参数直接读状态）
  probe3   0xD7 参数分3段写(带间隔) → 读12字节
  probe4   0xD7 参数3段连写(无间隔) → 逐段读4字节
+ probe5   0xD7 → 读8字节回显 → 读4字节状态（最关键）
  info     芯片/版本信息
  da       解析并显示 DA 容器
  upload   上传 DA1+DA2 并进入 DA 模式
@@ -372,6 +373,7 @@ class MainActivity : AppCompatActivity() {
             "probe2" -> scope.launch { withExclusive { doProbe2() } }
             "probe3" -> scope.launch { withExclusive { doProbe3() } }
             "probe4" -> scope.launch { withExclusive { doProbe4() } }
+            "probe5" -> scope.launch { withExclusive { doProbe5() } }
             else -> term("未知命令: $raw （help 查看）")
         }
     }
@@ -589,6 +591,34 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             term("probe4 异常: ${e.message}")
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
+    }
+
+    /** probe5：连写 12 字节 → 读 8 字节回显 → 读 4 字节状态（不发数据，只探测） */
+    private fun doProbe5() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        port.setTimeout(3000)
+        try {
+            port.write(byteArrayOf(0xD7.toByte()))
+            val e = port.readByteOrNull()
+            term("echo(0xD7) = ${e?.let { "0x%02X".format(it) } ?: "无"}")
+            if (e == null) return
+            port.write(byteArrayOf(0x00, 0x20, 0x00, 0x00))
+            port.write(byteArrayOf(0x00, 0x05, 0x60, 0xD8.toByte()))
+            port.write(byteArrayOf(0x00, 0x00, 0x01, 0x00))
+            val b8 = try { port.readExact(8) } catch (ex: Exception) { null }
+            term("8字节回显: ${b8?.joinToString("") { "%02X".format(it) } ?: "超时"}")
+            val st = try { port.readExact(4) } catch (ex: Exception) { null }
+            if (st != null) {
+                val le = (st[0].toInt() and 0xFF) or ((st[1].toInt() and 0xFF) shl 8) or
+                         ((st[2].toInt() and 0xFF) shl 16) or ((st[3].toInt() and 0xFF) shl 24)
+                term("状态: ${st.joinToString("") { "%02X".format(it) }} (LE=0x%X)%s".format(
+                    le, if (le == 0x1D0D) " ← SLA 授权" else if (le == 0) " ← OK!" else ""))
+            } else term("状态: 超时")
+        } catch (e: Exception) {
+            term("probe5 异常: ${e.message}")
         } finally {
             port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
         }

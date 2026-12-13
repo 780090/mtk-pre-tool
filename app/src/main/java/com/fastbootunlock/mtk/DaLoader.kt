@@ -109,6 +109,9 @@ class DaLoader(private val port: AndroidUsbPort) {
      * （不同 BROM 版本对 SEND_DA 参数的回显行为不同）
      */
     fun sendDa(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
+        if (sendDaRead8(da1, addr, sigLen)) return true
+        Log.w(TAG, "read8 模式失败，回退流水线模式")
+        drainQuiet(300)
         if (sendDaPipelined(da1, addr, sigLen)) return true
         Log.w(TAG, "流水线模式失败，回退逐参数模式")
         drainQuiet(300)
@@ -116,6 +119,53 @@ class DaLoader(private val port: AndroidUsbPort) {
         Log.w(TAG, "再回退「不回显」模式")
         drainQuiet(300)
         return sendDaNoEcho(da1, addr, sigLen)
+    }
+
+    /**
+     * 实测最佳模式（probe4 证据）：
+     *   写 0xD7 → 读回显 → 连写 addr/len/sig → 读 8 字节回显(addr+len) → 读 4 字节状态
+     *   设备不回显 siglen，只回 addr + len
+     */
+    private fun sendDaRead8(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
+        saveTimeout()
+        port.setTimeout(5000)
+        try {
+            val (data, chk) = prepareData(da1, sigLen)
+            if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { Log.e(TAG, "[R8] 0xD7 echo 失败"); return false }
+
+            port.write(be32(addr))
+            port.write(be32(data.size))
+            port.write(be32(sigLen))
+
+            // 读 8 字节回显（addr + len）
+            val back = ByteArray(8)
+            var got = 0
+            while (got < 8) {
+                val b = port.readByteOrNull() ?: break
+                back[got++] = b
+            }
+            Log.i(TAG, "[R8] 回显 $got/8: ${back.copyOf(got).toHex()}")
+            if (got < 4) { drainQuiet(200); return false }
+            val echoAddr = ((back[0].toInt() and 0xFF) shl 24) or ((back[1].toInt() and 0xFF) shl 16) or
+                           ((back[2].toInt() and 0xFF) shl 8) or (back[3].toInt() and 0xFF)
+            if (echoAddr != addr) {
+                Log.e(TAG, "[R8] 地址回显不符 0x%08X != 0x%08X".format(echoAddr, addr))
+                drainQuiet(200); return false
+            }
+
+            val st = readU32Le() ?: run { Log.e(TAG, "[R8] 状态读取失败"); return false }
+            Log.i(TAG, "[R8] 状态: 0x%X".format(st))
+            if (st == STATUS_SLA_REQUIRED) { Log.e(TAG, "[R8] 需要 SLA 授权"); return false }
+            if (st != 0 && st > 0xFF) { Log.e(TAG, "[R8] 拒绝 0x%X".format(st)); drainQuiet(200); return false }
+            if (st != 0 && st <= 0xFF) Log.w(TAG, "[R8] 状态非零但继续: 0x%X".format(st))
+
+            return uploadData(data, chk)
+        } catch (e: Exception) {
+            Log.e(TAG, "[R8] 异常: ${e.message}")
+            return false
+        } finally {
+            port.setTimeout(savedTimeout)
+        }
     }
 
     /**
