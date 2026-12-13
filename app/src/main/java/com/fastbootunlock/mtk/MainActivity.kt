@@ -332,7 +332,7 @@ class MainActivity : AppCompatActivity() {
                             val hw = try { pl?.getHwCode() } catch (e: Exception) { null }
                             term("唤醒 0xFD: ${hw?.let { "0x%04X".format(it) } ?: "失败"}")
                             if (hw != null) {
-                                kotlinx.coroutines.delay(200)
+                                Thread.sleep(200)
                                 doUploadDa()
                             } else term("通道无法唤醒，请拔插重试")
                         }
