@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.22
+ * MTK PreTool v6.23
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -128,7 +128,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.22  [终端]\n"
+            text = "MTK PreTool v6.23  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -405,6 +405,8 @@ class MainActivity : AppCompatActivity() {
  prele    同上但长度用小端
  pre2     不等待长度应答，直接发数据
  pre3     先发长度+数据，再读回显（回显滞后型）
+ pre4     SPFT 顺序：0x200 + 回显(等3s) + 校验 + 状态
+ pre5     同上但首包长度传总长
  parts    列出分区（需先进 DA 模式）
  dump     读分区：dump 名称 或 dump 序号
  flash    刷分区：flash 名称（选文件后写入）
@@ -418,7 +420,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.22  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.23  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -454,6 +456,8 @@ class MainActivity : AppCompatActivity() {
             "prele" -> scope.launch { withExclusive { doSendPreloader(true) } }
             "pre2" -> scope.launch { withExclusive { doSendPreloaderNoWait() } }
             "pre3" -> scope.launch { withExclusive { doSendPreloaderEchoAfter() } }
+            "pre4" -> scope.launch { withExclusive { doPreStd(0x200, 3000) } }
+            "pre5" -> scope.launch { withExclusive { doPreStd(0x6291C, 3000) } }
             "parts" -> scope.launch { withExclusive { doListParts() } }
             "dump" -> scope.launch { withExclusive { doDumpPart() } }
             "flash" -> scope.launch { withExclusive { doFlashPart() } }
@@ -777,6 +781,23 @@ class MainActivity : AppCompatActivity() {
         withExclusive {
             bp.wdtOff()
             if (!bp.sendPreloaderNoWait(file)) { term("上传失败 —— 拔插重试"); return@withExclusive }
+            if (!bp.jump()) { term("跳转失败"); return@withExclusive }
+            term("已跳转，等待重枚举 0x22D9:0006 / 0x0E8D:2000")
+        }
+    }
+
+    private fun doPreStd(firstLen: Int, echoWait: Long) {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val name = if (soc?.daCode == 0x1236) "preloader_b.img" else "preloader_raw_b.img"
+        var raw: ByteArray? = null
+        try { raw = assets.open("fw/$name").use { it.readBytes() } } catch (_: Exception) {}
+        if (raw == null) { term("缺 preloader"); return }
+        val bp = BromPreloader(port)
+        BromPreloader.uiLog = { msg -> term(msg) }
+        val size = bp.sizeOf(raw) ?: return
+        withExclusive {
+            bp.wdtOff()
+            if (!bp.sendPreloaderStd(raw.copyOf(size), firstLen, echoWait)) { term("上传失败 —— 拔插重试"); return@withExclusive }
             if (!bp.jump()) { term("跳转失败"); return@withExclusive }
             term("已跳转，等待重枚举 0x22D9:0006 / 0x0E8D:2000")
         }

@@ -196,6 +196,45 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         }
     }
 
+    /** 参数化：firstLen 为首包长度字段，echoWait 为回显等待 */
+    fun sendPreloaderStd(file: ByteArray, firstLen: Int, echoWait: Long): Boolean {
+        port.setTimeout(5000)
+        try {
+            val len = sizeOf(file) ?: return run { log("[PRE4] 头部长度缺失"); false }
+            if (len <= FIRST_PACKET || len > file.size) { log("[PRE4] 长度异常"); return false }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE4] 0xF1 无回显"); return false }
+            log("[PRE4] 0xF1 回显 OK，首包长度=0x%X 总长=0x%X".format(firstLen, len))
+
+            port.write(be32(firstLen))
+            val echo = port.readSome(4, echoWait)
+            log("[PRE4] 回显 ${echo.size}B: ${echo.joinToString("") { "%02X".format(it) }}")
+
+            val p1 = file.copyOfRange(0, FIRST_PACKET)
+            port.write(p1)
+            val ck1 = readU16() ?: run { log("[PRE4] 首包校验超时"); return false }
+            val s1 = readU16() ?: run { log("[PRE4] 首包状态超时"); return false }
+            log("[PRE4] 首包 校验 收=0x%04X 算=0x%04X 状态=0x%04X".format(ck1, checksum(p1), s1))
+            if (s1 >= 0x1000) return false
+
+            port.write(be32(len))
+            val echo2 = port.readSome(4, echoWait)
+            log("[PRE4] 总长回显 ${echo2.size}B")
+            var off = FIRST_PACKET
+            while (off < len) { val n = minOf(CHUNK2, len - off); port.write(file, off, n); off += n }
+            val ck2 = readU16() ?: run { log("[PRE4] 次包校验超时"); return false }
+            log("[PRE4] 次包 校验 收=0x%04X 算=0x%04X".format(ck2, checksum(file, FIRST_PACKET, len)))
+            repeat(5) { i ->
+                val s = readU16()
+                log("[PRE4] 尾状态[$i]=${s?.let { "0x%04X".format(it) } ?: "超时"}")
+                if (s == null || s >= 0x1000) return false
+            }
+            log("[PRE4] preloader 上传完成 ✓")
+            return true
+        } catch (e: Exception) {
+            log("[PRE4] 异常: ${e.message}"); return false
+        } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     /** 先写长度、再写数据，然后才读 4B 回显 + 校验 + 状态（回显滞后型） */
     fun sendPreloaderEchoAfterData(file: ByteArray): Boolean {
         port.setTimeout(5000)
