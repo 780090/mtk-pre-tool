@@ -154,6 +154,9 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         return ok
     }
 
+    /** 进入 DA 模式后，BROM 协议对象失效，清掉避免误发 0xFD */
+    fun invalidateBromProtocol() { protocol = null }
+
     /** 当前 Preloader 协议对象（keep-alive 用） */
     fun protocolOrNull(): PlProtocol? = protocol
 

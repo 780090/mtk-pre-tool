@@ -166,7 +166,7 @@ class DaLoader(private val port: AndroidUsbPort) {
 
     /** 分块上传（512B/包，每 0x2000 补 ZLP，末尾 ZLP） */
     private fun uploadData(data: ByteArray, chk: Int, sigLen: Int): Boolean {
-        port.setTimeout(1500)
+        port.setTimeout(8000)
         val pending = port.rxPending()
         if (pending != 0) log("[DA] 警告: 数据阶段前有 $pending 字节残留（可能被当成 checksum）")
         log("[DA] 数据段开始 ${data.size} 字节")

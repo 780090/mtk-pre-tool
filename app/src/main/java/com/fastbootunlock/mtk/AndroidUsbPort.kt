@@ -243,7 +243,7 @@ class AndroidUsbPort private constructor(
             val n = fillRx(timeoutMs.toInt())
             if (n <= 0) {
                 val buf = rxBuf.toByteArray()
-                rxBuf.reset()
+                // 关键：不 reset，保留已收到的字节，避免一次分裂导致永久错位
                 throw IOException("读失败 n=$n 已缓冲=${buf.size} 目标=$size" +
                     (if (buf.isNotEmpty()) " 残留=" + buf.take(16).joinToString("") { "%02X".format(it) } else ""))
             }

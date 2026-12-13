@@ -14,7 +14,7 @@ enum class ConnectionType {
 
 /** 超时常量（毫秒），对应 Rust MAX_TIMEOUT/MIN_TIMEOUT */
 object MtkTimeouts {
-    const val MAX_TIMEOUT = 1000L    // 正常操作
+    const val MAX_TIMEOUT = 5000L    // 正常操作
     const val MIN_TIMEOUT = 100L     // 快速操作
     const val DRAIN_TIMEOUT = 50L    // 排空缓冲
 }

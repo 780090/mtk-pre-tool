@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v9.0
+ * MTK PreTool v9.1
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v9.0  [终端]\n"
+            text = "MTK PreTool v9.1  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -441,7 +441,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v9.0  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v9.1  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -460,7 +460,11 @@ class MainActivity : AppCompatActivity() {
             }
             "da" -> scope.launch { doParseDa(showOnly = true) }
             "upload" -> scope.launch {
-                withExclusive { if (ensureChannel()) doUploadDa() else term("通道不可用，请拔插重试") }
+                withExclusive {
+                    if (!ensureChannel()) { term("通道不可用，请拔插重试"); return@withExclusive }
+                    doUploadDa()
+                    if (soc?.generation == "V6") manager.invalidateBromProtocol()
+                }
             }
             "ver" -> scope.launch { withExclusive { doVer() } }
             "gpt" -> scope.launch { withExclusive { doGpt() } }
