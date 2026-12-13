@@ -110,6 +110,9 @@ class AndroidUsbPort private constructor(
     /** 端口级互斥锁：命令事务持锁，keep-alive 用 tryLock 让路 */
     private val ioLock = java.util.concurrent.locks.ReentrantLock()
 
+    /** 暴露底层连接给漏洞利用代码（kamakiri 需要控制传输） */
+    fun rawConnection(): UsbDeviceConnection = connection
+
     /** 执行一条完整命令交互（持锁） */
     fun <T> transaction(block: () -> T): T {
         ioLock.lock()

@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.31
+ * MTK PreTool v7.0
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -129,7 +129,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.31  [终端]\n"
+            text = "MTK PreTool v7.0  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -415,6 +415,7 @@ class MainActivity : AppCompatActivity() {
  pre8     同 pre7 但每 0x2000 插 ZLP
  pre10    SPFT 原序（首包 0x200 + 双次回显）
  pre11    首包后先排空数据回显，再读校验/状态
+ bypass   运行 kamakiri 漏洞绕过 DAA（OPPO 等有签名的机器）
  plen     诊断：发任意长度值看回显是否跟随（plen 300）
  re       强制目标机复位（跳到地址 0；旧名 tgtreset 也可用）
  parts    列出分区（需先进 DA 模式）
@@ -430,7 +431,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.31  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v7.0  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -474,6 +475,7 @@ class MainActivity : AppCompatActivity() {
             "pre8" -> scope.launch { withExclusive { doPre8() } }
             "pre10" -> scope.launch { withExclusive { doPre10() } }
             "pre11" -> scope.launch { withExclusive { doPre11() } }
+            "bypass" -> scope.launch { doBypass() }
             "plen" -> scope.launch { withExclusive { doProbeLen() } }
             "re" -> scope.launch { doTargetReset() }
             "tgtreset" -> scope.launch { doTargetReset() }
@@ -806,6 +808,25 @@ class MainActivity : AppCompatActivity() {
             if (!bp.sendPreloaderNoWait(file)) { portDirty = true; term("上传失败 —— 拔插重试"); return@withExclusive }
             if (!bp.jump()) { term("跳转失败"); return@withExclusive }
             term("已跳转，等待重枚举 0x22D9:0006 / 0x0E8D:2000")
+        }
+    }
+
+    /** 运行 kamakiri payload 绕过安全校验 */
+    private fun doBypass() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val payloadName = if (soc?.daCode == 0x6853) "mt6853_payload.bin" else "generic_patcher_payload.bin"
+        var payload: ByteArray? = null
+        try { payload = assets.open("fw/$payloadName").use { it.readBytes() } } catch (_: Exception) {}
+        if (payload == null) { term("缺 payload: $payloadName"); return }
+        term("payload: $payloadName (${payload.size} 字节)")
+        val kam = Kamakiri(port.rawConnection(), port)
+        Kamakiri.uiLog = { msg -> term(msg) }
+        withExclusive {
+            val ok = kam.runPayload(payload)
+            if (!ok) { portDirty = true; term("漏洞利用失败 —— 拔插重试"); return@withExclusive }
+            term("payload 已执行，重新握手...")
+            try { manager.protocolOrNull()?.handshake() } catch (e: Exception) { term("握手失败: ${e.message}") }
+            term("现在可以再试 upload")
         }
     }
 
