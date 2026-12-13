@@ -13,7 +13,7 @@ import android.util.Log
 
 private const val TAG = "BromPre"
 
-class BromPreloader(private val port: AndroidUsbPort) {
+class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: Boolean = false) {
 
     companion object {
         const val CMD_WDT = 0xD4
@@ -25,7 +25,10 @@ class BromPreloader(private val port: AndroidUsbPort) {
         private fun log(m: String) { Log.i(TAG, m); runCatching { uiLog?.invoke(m) } }
     }
 
-    private fun be32(v: Int) = byteArrayOf(
+    private fun be32(v: Int): ByteArray = if (littleEndian)
+        byteArrayOf((v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte(),
+            ((v ushr 16) and 0xFF).toByte(), ((v ushr 24) and 0xFF).toByte())
+    else byteArrayOf(
         ((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(),
         ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte())
 

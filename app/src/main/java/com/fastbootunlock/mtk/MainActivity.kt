@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.19
+ * MTK PreTool v6.20
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -128,7 +128,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.19  [终端]\n"
+            text = "MTK PreTool v6.20  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -394,7 +394,8 @@ class MainActivity : AppCompatActivity() {
  probe8   假 DA 演练（len=0x400，验证数据/校验/状态链路）
  sec      读安全配置（SBC/SLA/DAA）+ SOC_ID
  auto     切换「连上自动上传」（默认关）
- pre      上传 preloader（0xF1）并跳转（0xD6）
+ pre      上传 preloader（0xF1，长度大端）并跳转
+ prele    同上但长度用小端
  parts    列出分区（需先进 DA 模式）
  dump     读分区：dump 名称 或 dump 序号
  flash    刷分区：flash 名称（选文件后写入）
@@ -408,7 +409,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.19  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.20  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -440,7 +441,8 @@ class MainActivity : AppCompatActivity() {
             "probe8" -> scope.launch { withExclusive { doProbe8() } }
             "sec" -> scope.launch { withExclusive { doSec() } }
             "auto" -> { autoUpload = !autoUpload; term("自动上传: ${if (autoUpload) "开" else "关"}") }
-            "pre" -> scope.launch { withExclusive { doSendPreloader() } }
+            "pre" -> scope.launch { withExclusive { doSendPreloader(false) } }
+            "prele" -> scope.launch { withExclusive { doSendPreloader(true) } }
             "parts" -> scope.launch { withExclusive { doListParts() } }
             "dump" -> scope.launch { withExclusive { doDumpPart() } }
             "flash" -> scope.launch { withExclusive { doFlashPart() } }
@@ -752,14 +754,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 上传 preloader（0xF1 两包）并跳转（0xD6） */
-    private fun doSendPreloader() {
+    private fun doSendPreloader(le: Boolean = false) {
         val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
         val name = if (soc?.daCode == 0x1236) "preloader_b.img" else "preloader_raw_b.img"
         var raw: ByteArray? = null
         try { raw = assets.open("fw/$name").use { it.readBytes() } } catch (_: Exception) {}
         if (raw == null) { term("缺 preloader（内置无 $name）"); return }
 
-        val bp = BromPreloader(port)
+        val bp = BromPreloader(port, le)
+        term("字节序: ${if (le) "LE" else "BE"}")
         BromPreloader.uiLog = { msg -> term(msg) }
         val size = bp.sizeOf(raw) ?: raw.size
         val addr = bp.loadAddrOf(raw) ?: 0x00201000
