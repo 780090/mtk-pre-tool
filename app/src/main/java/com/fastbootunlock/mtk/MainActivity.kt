@@ -92,6 +92,21 @@ class MainActivity : AppCompatActivity() {
                 log("准备就绪（DA 上传待启用）")
                 // M3: 按代际选择协议
                 try {
+                    // 先测试 DA 容器解析
+                    try {
+                        val daBytes = assets.open("da/MTK_DA_V5.bin").readBytes()
+                        val info = DaContainer.parse(daBytes)
+                        log("DA 容器: ${info.daCount} 条目")
+                        val entry = DaContainer.findEntry(daBytes, state.soc.daCode)
+                        if (entry != null) {
+                            log("找到芯片 DA: hw=0x%04X regions=${'$'}{entry.regionCount}".format(entry.hwCode))
+                            val da1 = DaContainer.extractDa1(daBytes, entry)
+                            val da2 = DaContainer.extractDa2(daBytes, entry)
+                            log("DA1=${'$'}{da1?.size ?: 0} DA2=${'$'}{da2?.size ?: 0}")
+                        } else log("DA 容器里没有 0x%04X".format(state.soc.daCode))
+                    } catch (e: Exception) {
+                        log("DA 解析失败: ${'$'}{e.message}")
+                    }
                     if (state.soc.generation == "V6") {
                         log("使用 V6 (XML) 协议")
                         val v6 = V6DaProtocol(state.port)

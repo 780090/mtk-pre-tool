@@ -1,9 +1,11 @@
 // ============================================================
-// DaContainer.kt — MTK_AllInOne_DA 容器解析器
-// 结构（基于 MTK_DA_V5.bin 实测）:
-//   [0x00] "MTK_DOWNLOAD_AGENT" 总头
-//   [0x??] 多个模块块: "MMM\x01" + \x38\0\0\0 + "FILE_INFO" + ...
-//   每个模块块后有 ARM 代码段（DA 本体）
+// DaContainer.kt — MTK_AllInOne_DA 容器解析器（精确版）
+// 格式来源: hacc crate (shomykohai/hacc) src/da.rs
+// 结构:
+//   DaHeader (108字节): id[32] + desc[64] + version u32 + magic u32(0x22668899) + da_count u32
+//   DaEntry: magic u16 + hw_code u16 + hw_sub u16 + hw_ver u16 + sw_ver u16
+//            + reserved u16 + feature_set u32 + entry_index u16 + region_count u16
+//            + regions[10] (每个20字节: offset u32 + length u32 + addr u32 + region_len u32 + sig_len u32)
 // ============================================================
 package com.fastbootunlock.mtk
 
@@ -11,88 +13,123 @@ import android.util.Log
 
 private const val TAG = "DaContainer"
 
-/** 容器中的单个 DA 模块 */
-data class DaModule(
+/** DA 区域 */
+data class DaRegion(
     val offset: Int,
-    val size: Int,
-    val isFileInfo: Boolean,
+    val length: Int,
+    val addr: Long,
+    val regionLength: Int,
+    val sigLen: Int,
+)
+
+/** DA 条目（对应一个芯片） */
+data class DaEntry(
+    val hwCode: Int,
+    val hwSubCode: Int,
+    val hwVer: Int,
+    val swVer: Int,
+    val regionCount: Int,
+    val regions: List<DaRegion>,
 )
 
 /** 解析结果 */
-data class DaParseResult(
+data class DaContainerInfo(
     val valid: Boolean,
-    val totalSize: Int,
-    val modules: List<DaModule>,
+    val daCount: Int,
+    val entries: List<DaEntry>,
     val error: String? = null,
 )
 
-/**
- * MTK_AllInOne_DA 容器解析器
- *
- * 已知事实（实测 MTK_DA_V5.bin）:
- * - 头部 16 字节: "MTK_DOWNLOAD_AGENT"
- * - 模块魔数: 0x4D4D4D01 ("MMM\x01") 或 0x4D4D4D00 ("MMM\x00")
- * - FILE_INFO 块: "38 00 00 00" + "FILE_INFO"
- * - 每个芯片的 DA = 若干模块的组合
- */
 object DaContainer {
 
-    private val MAGIC_HEADER = "MTK_DOWNLOAD_AGENT".toByteArray()
-    private val MAGIC_MMM = byteArrayOf(0x4D, 0x4D, 0x4D)         // "MMM"
-    private val MAGIC_FILE_INFO = "FILE_INFO".toByteArray()
+    private const val HEADER_ID = "MTK_DOWNLOAD_AGENT"
+    private const val DA_MAGIC = 0x22668899L
+    private const val HEADER_SIZE = 108
+    private const val MAX_REGIONS = 10
+    private const val REGION_SIZE = 20
+    private const val ENTRY_FIXED_SIZE = 20  // 到 region_count 的固定部分
 
-    /** 验证是否是 MTK DA 容器 */
-    fun isValid(data: ByteArray): Boolean {
-        if (data.size < 32) return false
-        for (i in MAGIC_HEADER.indices) {
-            if (data[i] != MAGIC_HEADER[i]) return false
+    /** 解析 DA 容器 */
+    fun parse(data: ByteArray): DaContainerInfo {
+        if (data.size < HEADER_SIZE) {
+            return DaContainerInfo(false, 0, emptyList(), "文件太小")
         }
-        return true
-    }
-
-    /** 解析容器结构 */
-    fun parse(data: ByteArray): DaParseResult {
-        if (!isValid(data)) {
-            return DaParseResult(false, data.size, emptyList(), "头部魔数不匹配（不是 MTK DA 容器）")
+        // 验证 id
+        val id = String(data, 0, 32, Charsets.US_ASCII).trimEnd('\u0000')
+        if (id != HEADER_ID) {
+            return DaContainerInfo(false, 0, emptyList(), "id 不匹配: $id")
         }
-        Log.i(TAG, "容器有效: ${data.size} 字节")
+        // 验证 magic (offset 32+64=96)
+        val magic = le32(data, 96).toLong() and 0xFFFFFFFFL
+        if (magic != DA_MAGIC) {
+            return DaContainerInfo(false, 0, emptyList(), "magic 错误: 0x%08X".format(magic))
+        }
+        val daCount = le32(data, 100)
+        Log.i(TAG, "容器有效: ${daCount} 个 DA 条目, ${data.size} 字节")
 
-        val modules = mutableListOf<DaModule>()
-
-        // 扫描所有 "MMM" 块（4D 4D 4D 0x00 或 0x01）
-        var i = 0
-        while (i < data.size - 8) {
-            if (data[i] == MAGIC_MMM[0] && data[i + 1] == MAGIC_MMM[1] && data[i + 2] == MAGIC_MMM[2]) {
-                val subType = data[i + 3].toInt() and 0xFF
-                // 检查是否是 FILE_INFO 块
-                val hasFileInfo = i + 16 < data.size &&
-                    data[i + 8] == 'F'.code.toByte() &&
-                    data[i + 9] == 'I'.code.toByte() &&
-                    data[i + 10] == 'L'.code.toByte() &&
-                    data[i + 11] == 'E'.code.toByte()
-
-                if (hasFileInfo) {
-                    modules.add(DaModule(i, 0, true))
-                    Log.d(TAG, "MMM 模块 @ 0x%x (sub=%d, FILE_INFO)".format(i, subType))
-                }
-                i += 4
-            } else {
-                i++
+        val entries = mutableListOf<DaEntry>()
+        var pos = HEADER_SIZE
+        repeat(daCount) {
+            if (pos + ENTRY_FIXED_SIZE > data.size) return@repeat
+            val hwCode = le16(data, pos + 2)
+            val hwSub = le16(data, pos + 4)
+            val hwVer = le16(data, pos + 6)
+            val swVer = le16(data, pos + 8)
+            val regionCount = le16(data, pos + 18)
+            val regions = mutableListOf<DaRegion>()
+            var rpos = pos + ENTRY_FIXED_SIZE
+            // 条目固定 220 字节 = 20 固定 + 10 区域槽
+            repeat(minOf(regionCount, MAX_REGIONS)) {
+                if (rpos + REGION_SIZE > data.size) return@repeat
+                regions.add(DaRegion(
+                    offset = le32(data, rpos),
+                    length = le32(data, rpos + 4),
+                    addr = le32(data, rpos + 8).toLong() and 0xFFFFFFFFL,
+                    regionLength = le32(data, rpos + 12),
+                    sigLen = le32(data, rpos + 16),
+                ))
+                rpos += REGION_SIZE
             }
+            entries.add(DaEntry(hwCode, hwSub, hwVer, swVer, regionCount, regions))
+            pos += 220  // 固定条目大小
         }
-
-        Log.i(TAG, "找到 ${modules.size} 个候选模块")
-        return DaParseResult(true, data.size, modules)
+        Log.i(TAG, "解析到 ${entries.size} 个条目")
+        return DaContainerInfo(true, daCount, entries)
     }
 
-    /**
-     * 查找指定芯片的 DA（TODO: 精确的 hw_code 匹配需要完整的容器格式）
-     * 当前版本返回整个容器（供上层按 hw_code 匹配后使用）
-     */
-    fun findForChip(data: ByteArray, hwCode: Int): ByteArray? {
-        if (!isValid(data)) return null
-        // TODO: 实现 hw_code 匹配逻辑（需要知道容器索引表格式）
-        Log.i(TAG, "查找芯片 0x%04X 的 DA（当前返回全体）".format(hwCode))
-        return data
+    /** 按芯片代码找 DA 条目 */
+    fun findEntry(data: ByteArray, hwCode: Int): DaEntry? {
+        val info = parse(data)
+        if (!info.valid) return null
+        return info.entries.firstOrNull { it.hwCode == hwCode }
     }
+
+    /** 提取 DA1 数据（region 0 或 1） */
+    fun extractDa1(data: ByteArray, entry: DaEntry): ByteArray? {
+        if (entry.regions.isEmpty()) return null
+        val idx = if (entry.regionCount == 2) 0 else 1
+        val r = entry.regions.getOrNull(idx) ?: return null
+        val end = r.offset + r.regionLength
+        if (end > data.size) return null
+        return data.copyOfRange(r.offset, end)
+    }
+
+    /** 提取 DA2 数据 */
+    fun extractDa2(data: ByteArray, entry: DaEntry): ByteArray? {
+        if (entry.regions.size < 2) return null
+        val idx = if (entry.regionCount == 2) 1 else 2
+        val r = entry.regions.getOrNull(idx) ?: return null
+        val end = r.offset + r.regionLength
+        if (end > data.size) return null
+        return data.copyOfRange(r.offset, end)
+    }
+
+    private fun le16(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
+
+    private fun le32(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or
+        ((b[off + 1].toInt() and 0xFF) shl 8) or
+        ((b[off + 2].toInt() and 0xFF) shl 16) or
+        ((b[off + 3].toInt() and 0xFF) shl 24)
 }
