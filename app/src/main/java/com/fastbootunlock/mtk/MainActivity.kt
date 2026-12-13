@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.24
+ * MTK PreTool v6.25
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -128,7 +128,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.24  [终端]\n"
+            text = "MTK PreTool v6.25  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -408,7 +408,7 @@ class MainActivity : AppCompatActivity() {
  pre4     SPFT 顺序：0x200 + 回显(等3s) + 校验 + 状态
  pre5     同上但首包长度传总长
  reboot   重启本机（需要 root）
- tgtreset 强制目标机复位（跳到地址 0）
+ re       强制目标机复位（跳到地址 0；旧名 tgtreset 也可用）
  parts    列出分区（需先进 DA 模式）
  dump     读分区：dump 名称 或 dump 序号
  flash    刷分区：flash 名称（选文件后写入）
@@ -422,7 +422,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.24  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.25  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -461,6 +461,7 @@ class MainActivity : AppCompatActivity() {
             "pre4" -> scope.launch { withExclusive { doPreStd(0x200, 3000) } }
             "pre5" -> scope.launch { withExclusive { doPreStd(0x6291C, 3000) } }
             "reboot" -> doRebootHost()
+            "re" -> scope.launch { doTargetReset() }
             "tgtreset" -> scope.launch { doTargetReset() }
             "parts" -> scope.launch { withExclusive { doListParts() } }
             "dump" -> scope.launch { withExclusive { doDumpPart() } }
