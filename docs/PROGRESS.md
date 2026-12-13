@@ -34,3 +34,16 @@ SBC=开 SLA=关 **DAA=开** SWJTAG=关
 - `BromPreloader`：多种 preloader 上传变体（pre/pre2…pre18）
 - `Kamakiri`：linecode + 12B 溢出 + 0xDA 读写
 - 命令 `raw` 读 /sdcard/Download/DSH-Go/seq.txt，可免编译测试新序列
+
+
+## 2026-12-14 03:35 收尾结论
+
+- `kscan` 扫到 0xEE6C 但为**误报**：单独探测时 0xDA 无回显，说明该基址并未真正打开寄存器访问
+- 两种候选基址 + 全范围扫描均无法让 `0xDA (BROM_REGISTER_ACCESS)` 回显
+- 判断：**该机 BROM 已修补 kamakiri2 溢出**（2020 年 MT6853 后期版本存在修复），
+  或 resume 地址表与本机 BROM 版本不匹配（需 dump BROM 才能定位，而 dump 又依赖漏洞 → 死循环）
+
+## 明天优先级
+1. vivo S20 Pro PL 模式（PID 0x2000）跑 upload —— 审计确认 PL 模式不发 auth，是唯一已知可用路径
+2. 若 vivo 通，先实现分区读写闭环，再回头处理 OPPO
+3. OPPO 若要继续：只能找 OPPO 签名 DA / auth（付费工具带），或换更新 mtkclient 尝试 carbonara 类漏洞
