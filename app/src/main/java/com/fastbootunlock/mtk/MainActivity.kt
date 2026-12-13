@@ -111,10 +111,19 @@ class MainActivity : AppCompatActivity() {
                     if (state.soc.generation == "V6") {
                         log("使用 V6 (XML) 协议")
                         val v6 = V6DaProtocol(state.port)
+                        // 1) BROM 层：查询硬件信息 + 安全状态
+                        val hw = v6.bromGetHwInfo()
+                        if (hw != null) {
+                            log("BROM 信息: $hw")
+                            log("需要授权: ${if (hw.needAuth) "是" else "否"}")
+                            if (hw.socId.isNotEmpty()) log("SoC ID: ${hw.socId.take(32)}")
+                        } else log("BROM GET-HW-INFO 无响应（可能不支持 XML）")
+                        // 2) DA 层：会话 + 支持命令
                         if (v6.cmdStart()) {
                             log("V6 会话建立 ✓")
-                            val table = v6.getPartitionTable()
-                            log("分区表响应: ${table?.length ?: 0} 字符")
+                            val sup = v6.hostSupportedCommands()
+                            log("支持命令: ${sup.take(200)}")
+                            v6.cmdEnd()
                         } else log("V6 CMD:START 失败")
                     } else {
                         log("使用 V5 (XFlash) 协议")
