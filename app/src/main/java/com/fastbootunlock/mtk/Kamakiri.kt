@@ -84,10 +84,8 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
         for (i in 0..2) kamakiri2(regPtrBase + 5 + i)          // +5,+6,+7
         if (addr < 0x40) for (i in 0..3) kamakiri2(regPtrBase - 2 - i)   // -2..-5
         else for (i in 0..2) kamakiri2(regPtrBase - 2 - i)              // -2,-3,-4
-        port.clearHalt(port.outEndpointAddress())
-        port.clearHalt(port.inEndpointAddress())
-        Thread.sleep(50)
-        log("[K] 溢出组完成，最后一次 SET_LINE_CODING 返回 $lastOverflowWrite")
+        Thread.sleep(30)
+        log("[K] 溢出组完成（未清 STALL，与 mtkclient 一致），最后一次 SET_LINE_CODING 返回 $lastOverflowWrite")
     }
 
     /** 溢出后探活：0xFD 是否还正常 */
