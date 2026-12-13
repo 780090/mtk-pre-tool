@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v4.8
+ * MTK PreTool v4.9
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -68,7 +68,7 @@ class MainActivity : AppCompatActivity() {
     private var pollJob: kotlinx.coroutines.Job? = null
     private var monitorJob: kotlinx.coroutines.Job? = null
     private var keepAliveJobRef: kotlinx.coroutines.Job? = null
-    @Volatile private var keepAliveEnabled = false   // 默认关闭（0x80 可能让 BROM 复位）
+    @Volatile private var keepAliveEnabled = true    // 默认开启（实测 BROM 需要 0x80 保活）
 
     private val pickDa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { daUri = uri; daBytesCache = null; refreshButtons(); term("已选择 DA: ${queryName(uri)} (自定义)") }
@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v4.8  [终端]\n"
+            text = "MTK PreTool v4.9  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -241,7 +241,7 @@ class MainActivity : AppCompatActivity() {
                 // 设备集合变化（含同 PID 重枚举）也允许重连
                 if (cur != lastSet) connected = false
                 lastSet = cur
-                kotlinx.coroutines.delay(1000)
+                kotlinx.coroutines.delay(500)
             }
         }
     }
@@ -251,16 +251,14 @@ class MainActivity : AppCompatActivity() {
         return scope.launch {
             var fails = 0
             while (running) {
-                kotlinx.coroutines.delay(1000)
+                kotlinx.coroutines.delay(500)
                 val pl = manager.protocolOrNull()        // 每轮重新取（重连后是新对象）
                 val port = manager.activePortOrNull()
                 if (pl == null || port == null) continue
                 // tx 内拿不到锁就跳过，绝不打断正在进行的命令
                 val got = port.tryTransaction { pl.stayStill() }
-                if (!got) {
-                    fails++
-                    if (fails == 10) { term("⚠ keep-alive 失败 10 次（设备可能已掉线）"); fails = 0 }
-                } else fails = 0
+                if (got) { fails = 0; Log.d(TAG, "keepalive OK") }
+                else { fails++; Log.d(TAG, "keepalive fail $fails") }
             }
         }
     }
@@ -326,7 +324,10 @@ class MainActivity : AppCompatActivity() {
                 term("立刻开始 upload（不再发其它命令）")
                 val t0 = System.currentTimeMillis()
                 scope.launch {
-                    try { withExclusive { doUploadDa() } }
+                    try {
+                        kotlinx.coroutines.delay(300)
+                        withExclusive { doUploadDa() }
+                    }
                     finally { term("upload 流程耗时 ${System.currentTimeMillis() - t0} ms") }
                 }
             }
@@ -362,7 +363,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.8  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.9  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
