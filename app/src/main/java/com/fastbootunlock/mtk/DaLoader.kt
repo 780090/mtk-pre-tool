@@ -30,6 +30,10 @@ class DaLoader(private val port: AndroidUsbPort) {
     private fun ByteArray.toHex(max: Int = 16): String =
         take(max).joinToString("") { "%02X".format(it) }
 
+    private fun be32At(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 24) or ((b[off+1].toInt() and 0xFF) shl 16) or
+        ((b[off+2].toInt() and 0xFF) shl 8) or (b[off+3].toInt() and 0xFF)
+
     private fun be32(v: Int): ByteArray = byteArrayOf(
         ((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(),
         ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte())
@@ -93,38 +97,47 @@ class DaLoader(private val port: AndroidUsbPort) {
     fun sendDa(da: ByteArray, addr: Int, sigLen: Int): Boolean {
         port.setTimeout(5000)
         try {
+            port.resetRx("sendDa 入口")
             val (data, chk) = prepareData(da, sigLen)
-            Log.i(TAG, "SEND_DA addr=0x%08X len=%d sig=%d".format(addr, data.size, sigLen))
+            log("[DA] SEND_DA addr=0x%08X len=%d sig=%d".format(addr, data.size, sigLen))
 
             if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { log("[DA] 0xD7 echo 失败"); return false }
             log("[DA] 0xD7 回显 OK")
-            // 关键：三个参数必须一次性写完，设备才会开始回显（probe4 实测）
-            port.write(be32(addr))
-            port.write(be32(data.size))
-            port.write(be32(sigLen))
-            log("[DA] 参数已写，等待回显")
 
-            // 实测：设备回 8 字节（addr+len），无 siglen 回显
-            val back = try { port.readExact(8) } catch (e: Exception) { null }
-            if (back == null) { Log.e(TAG, "参数回显读取失败"); return false }
-            log("[DA] 回显 8B: ${back.toHex()}")
-            val echoAddr = ((back[0].toInt() and 0xFF) shl 24) or ((back[1].toInt() and 0xFF) shl 16) or
-                           ((back[2].toInt() and 0xFF) shl 8) or (back[3].toInt() and 0xFF)
-            if (echoAddr != addr) { Log.e(TAG, "地址回显不符 0x%08X".format(echoAddr)); return false }
+            // 三个参数一次写成一个 12 字节 URB，避免设备按帧解析时半条命令
+            port.write(be32(addr) + be32(data.size) + be32(sigLen))
+            log("[DA] 参数已写(12B 单包)，等待回显")
 
-            // 状态 u16 大端
-            val st = readU16Be()
-            if (st == null) { Log.e(TAG, "状态读取超时"); return false }
-            log("[DA] 状态: 0x%04X".format(st))
-            when (st) {
-                STATUS_SLA_REQUIRED -> { Log.e(TAG, "设备要求 SLA 授权 (0x1D0D)"); return false }
-                STATUS_SEC_AUTH_FAIL -> { Log.e(TAG, "DA 签名校验失败 (0x7024)"); return false }
+            val p = port.readSome(12, 5000)
+            log("[DA] 回显 ${p.size}B: ${p.toHex()}")
+            if (p.size < 8) { log("[DA] 回显不足 8 字节，放弃"); return false }
+            val echoAddr = be32At(p, 0)
+            if (echoAddr != addr) { log("[DA] 地址回显不符 0x%08X".format(echoAddr)); return false }
+            val f2 = be32At(p, 4)
+            if (f2 != data.size && f2 != sigLen && f2 != 0)
+                log("[DA] 警告: 第二字段 0x%08X 不属于 {len,sig,0}".format(f2))
+
+            // 状态字：12B 回显则另读 2B；8B 则短探 4B（可能是状态 2B，也可能是 sigLen 回显）
+            var st: Int? = null
+            if (p.size >= 12) st = readU16Be()
+            else {
+                val tail = port.readSome(4, 400)
+                when (tail.size) {
+                    4 -> st = readU16Be()
+                    2 -> st = ((tail[0].toInt() and 0xFF) shl 8) or (tail[1].toInt() and 0xFF)
+                    0 -> log("[DA] 无前置状态字（设备可能直接进数据阶段）")
+                    else -> { log("[DA] 尾部 ${tail.size} 字节错位: ${tail.toHex()}"); return false }
+                }
             }
-            if (st != 0) { Log.e(TAG, "SEND_DA 被拒绝: 0x%04X".format(st)); return false }
-
+            if (st != null) {
+                log("[DA] 状态: 0x%04X".format(st))
+                if (st == STATUS_SLA_REQUIRED) { log("[DA] 需要 SLA 授权"); return false }
+                if (st == STATUS_SEC_AUTH_FAIL) { log("[DA] DA 签名校验失败"); return false }
+                if (st != 0) { log("[DA] SEND_DA 被拒绝"); return false }
+            }
             return uploadData(data, chk)
         } catch (e: Exception) {
-            Log.e(TAG, "sendDa 异常: ${e.message}")
+            log("[DA] sendDa 异常: ${e.message}")
             return false
         } finally {
             port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
@@ -137,11 +150,15 @@ class DaLoader(private val port: AndroidUsbPort) {
         var off = 0
         while (off < data.size) {
             val n = minOf(CHUNK, data.size - off)
-            port.write(data.copyOfRange(off, off + n))
+            port.write(data, off, n)
             off += n
-            if (off % ZLP_EVERY == 0) port.write(ByteArray(0))
+            if (off < data.size && off % ZLP_EVERY == 0) {
+                val r = port.writeZlp()
+                if (r < 0) log("[DA] ZLP 失败 r=$r")
+            }
         }
-        port.write(ByteArray(0))
+        val rz = port.writeZlp()
+        if (rz < 0) log("[DA] 末尾 ZLP 失败 r=$rz")
         try { Thread.sleep(120) } catch (_: InterruptedException) {}
 
         val gotChk = readU16Be() ?: run { Log.e(TAG, "checksum 读取失败"); return false }

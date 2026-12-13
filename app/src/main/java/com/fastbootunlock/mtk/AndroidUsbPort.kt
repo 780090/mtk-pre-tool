@@ -40,9 +40,71 @@ class AndroidUsbPort private constructor(
     private val rxTmp = ByteArray(512)
 
     private fun fillRx(timeoutMs: Int): Int {
+        check(ioLock.isHeldByCurrentThread) { "fillRx 必须在 ioLock 内调用" }
         val n = connection.bulkTransfer(epIn, rxTmp, 0, rxTmp.size, timeoutMs)
         if (n > 0) rxBuf.write(rxTmp, 0, n)
         return n
+    }
+
+    /** 清空接收缓冲，打印被丢弃的字节（错位探针） */
+    fun resetRx(tag: String = "") {
+        ioLock.lock()
+        try {
+            val n = rxBuf.size()
+            if (n > 0) Log.w(TAG, "resetRx($tag) 丢弃 $n 字节: " +
+                rxBuf.toByteArray().take(16).joinToString("") { "%02X".format(it) })
+            rxBuf.reset()
+        } finally { ioLock.unlock() }
+    }
+
+    fun rxPending(): Int {
+        ioLock.lock()
+        try { return rxBuf.size() } finally { ioLock.unlock() }
+    }
+
+    /** 最多读 size 字节；超时/短包返回已收到的部分，不抛异常 */
+    fun readSome(size: Int, ms: Long): ByteArray {
+        ioLock.lock()
+        try {
+            val deadline = System.currentTimeMillis() + ms
+            while (rxBuf.size() < size) {
+                val remain = deadline - System.currentTimeMillis()
+                if (remain <= 0) break
+                val n = connection.bulkTransfer(epIn, rxTmp, 0, rxTmp.size, remain.toInt())
+                if (n <= 0) break
+                rxBuf.write(rxTmp, 0, n)
+            }
+            val all = rxBuf.toByteArray()
+            rxBuf.reset()
+            return if (all.size <= size) all else {
+                rxBuf.write(all, size, all.size - size)
+                all.copyOfRange(0, size)
+            }
+        } finally { ioLock.unlock() }
+    }
+
+    /** 写入 buffer[off, off+len) */
+    fun write(data: ByteArray, off: Int, len: Int) {
+        ioLock.lock()
+        try {
+            var o = off
+            val end = off + len
+            while (o < end) {
+                val n = minOf(512, end - o)
+                val sent = connection.bulkTransfer(epOut, data, o, n, timeoutMs.toInt())
+                if (sent <= 0) throw IOException("写失败 sent=$sent off=$o/${data.size}")
+                o += sent
+            }
+        } finally { ioLock.unlock() }
+    }
+
+    /** 发送 ZLP，返回结果 */
+    fun writeZlp(): Int {
+        ioLock.lock()
+        try {
+            val z = ByteArray(1)
+            return connection.bulkTransfer(epOut, z, 0, 0, 100)
+        } finally { ioLock.unlock() }
     }
 
     /** 端口级互斥锁：命令事务持锁，keep-alive 用 tryLock 让路 */
@@ -163,7 +225,12 @@ class AndroidUsbPort private constructor(
     private fun readExactLocked(size: Int): ByteArray {
         while (rxBuf.size() < size) {
             val n = fillRx(timeoutMs.toInt())
-            if (n <= 0) throw IOException("bulkTransfer 读失败: n=$n, 已缓冲=${rxBuf.size()}/$size")
+            if (n <= 0) {
+                val buf = rxBuf.toByteArray()
+                rxBuf.reset()
+                throw IOException("读失败 n=$n 已缓冲=${buf.size()}/$size" +
+                    (if (buf.isNotEmpty()) " 残留=" + buf.take(16).joinToString("") { "%02X".format(it) } else ""))
+            }
         }
         val all = rxBuf.toByteArray()
         val out = all.copyOfRange(0, size)
@@ -225,6 +292,7 @@ class AndroidUsbPort private constructor(
     }
 
     private fun closeLocked() {
+        try { rxBuf.reset() } catch (_: Exception) {}
         try {
             connection.releaseInterface(iface)
         } catch (_: Exception) {}

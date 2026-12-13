@@ -106,40 +106,37 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         progress("DA1=${da1.size} @0x%08X sig=%d".format(r1?.addr ?: 0, r1?.sigLen ?: 0))
 
         val loader = DaLoader(p)
-        // 整条上传流程持锁，keep-alive 全程让路
-        // DA1（持锁事务）
         val addr1 = r1!!.addr
         val sig1 = r1!!.sigLen
-        var okSend = p.transaction { loader.sendDa(da1, addr1, sig1) }
-        // 失败不再重试（BROM 处于半命令态，重试会灌垃圾）
-        if (!okSend) { progress("DA1 上传失败"); return false }
-        progress("DA1 上传完成，跳转中...")
-        if (!p.transaction { loader.jumpDa(addr1) }) { progress("跳转失败"); return false }
 
-        return when (soc.generation) {
-            "V6" -> {
-                if (!p.transaction { loader.bootDaV6() }) { progress("V6 DA 启动失败"); return false }
-                progress("V6 DA 已启动 ✓")
-                true
-            }
-            else -> {
-                if (!p.transaction { loader.bootDaV5() }) { progress("V5 DA1 启动失败"); return false }
-                progress("DA1 已启动 ✓")
-                val d2 = da2
-                val reg2 = r2
-                if (d2 != null && reg2 != null) {
-                    val v5 = V5DaProtocol(p)
-                    val addr2 = reg2.addr.toLong() and 0xFFFFFFFFL
-                    progress("上传 DA2 (${d2.size} 字节) → 0x%08X".format(reg2.addr))
-                    if (!p.transaction { v5.bootTo(addr2, d2) }) {
-                        progress("DA2 上传失败")
-                        return false
-                    }
-                    progress("DA2 已加载 ✓")
+        // 整条流程一个事务：SEND_DA → JUMP_DA → DA 启动握手（中间不留缝）
+        val ok = p.transaction {
+            if (!loader.sendDa(da1, addr1, sig1)) { progress("DA1 上传失败"); return@transaction false }
+            progress("DA1 已上传，跳转中...")
+            Thread.sleep(100)
+            if (!loader.jumpDa(addr1)) { progress("JUMP_DA 失败"); return@transaction false }
+            when (soc.generation) {
+                "V6" -> {
+                    if (!loader.bootDaV6()) { progress("V6 DA 启动失败"); return@transaction false }
+                    progress("V6 DA 已启动 ✓")
                 }
-                true
+                else -> {
+                    if (!loader.bootDaV5()) { progress("V5 DA1 启动失败"); return@transaction false }
+                    progress("DA1 已启动 ✓")
+                    val d2 = da2
+                    val reg2 = r2
+                    if (d2 != null && reg2 != null) {
+                        progress("上传 DA2 (${d2.size} 字节) → 0x%08X".format(reg2.addr))
+                        if (!V5DaProtocol(p).bootTo(reg2.addr.toLong() and 0xFFFFFFFFL, d2)) {
+                            progress("DA2 上传失败"); return@transaction false
+                        }
+                        progress("DA2 已加载 ✓")
+                    }
+                }
             }
+            true
         }
+        return ok
     }
 
     /** 当前 Preloader 协议对象（keep-alive 用） */
