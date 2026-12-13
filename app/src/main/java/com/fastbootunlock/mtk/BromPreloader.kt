@@ -56,6 +56,22 @@ class BromPreloader(private val port: AndroidUsbPort) {
         r[0] == b
     } catch (e: Exception) { Log.e(TAG, "echo1 失败: ${e.message}"); false }
 
+    /** 写 u32BE，自适应读：2B=状态 / 4B=回显 / 4B+2B=回显+状态 */
+    private fun sendU32Adaptive(v: Int): Int? {
+        port.write(be32(v))
+        val r = port.readSome(4, 600)
+        return when (r.size) {
+            2 -> ((r[0].toInt() and 0xFF) shl 8) or (r[1].toInt() and 0xFF)
+            4 -> {
+                val got = ((r[0].toInt() and 0xFF) shl 24) or ((r[1].toInt() and 0xFF) shl 16) or
+                        ((r[2].toInt() and 0xFF) shl 8) or (r[3].toInt() and 0xFF)
+                if (got != v) log("[PRE] 回显差异 发=0x%X 收=0x%X（继续）".format(v, got))
+                readU16()
+            }
+            else -> { log("[PRE] 长度应答 ${r.size}B: ${r.joinToString("") { "%02X".format(it) }}"); null }
+        }
+    }
+
     private fun echo4(v: Int): Boolean = try {
         port.write(be32(v))
         val r = port.readExact(4)
@@ -97,8 +113,7 @@ class BromPreloader(private val port: AndroidUsbPort) {
             if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE] 0xF1 无回显（该 BROM 可能不支持）"); return false }
             log("[PRE] 0xF1 回显 OK")
 
-            if (!echo4(FIRST_PACKET)) { log("[PRE] 首包长度回显失败"); return false }
-            var st = readU16() ?: run { log("[PRE] 首包长度状态超时"); return false }
+            var st = sendU32Adaptive(FIRST_PACKET) ?: run { log("[PRE] 首包长度无应答"); return false }
             log("[PRE] 首包长度状态: 0x%04X".format(st))
             if (st >= 0x1000) { log("[PRE] 首包长度被拒"); return false }
 
@@ -109,8 +124,7 @@ class BromPreloader(private val port: AndroidUsbPort) {
             log("[PRE] 首包: 校验 收=0x%04X 算=0x%04X, 状态=0x%04X".format(ck1, checksum(p1), s1))
             if (s1 >= 0x1000) return false
 
-            if (!echo4(len)) { log("[PRE] 总长回显失败"); return false }
-            st = readU16() ?: run { log("[PRE] 总长状态超时"); return false }
+            st = sendU32Adaptive(len) ?: run { log("[PRE] 总长无应答"); return false }
             log("[PRE] 总长=0x%X 状态=0x%04X".format(len, st))
             if (st >= 0x1000) return false
 
