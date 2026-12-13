@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v4.9
+ * MTK PreTool v5.0
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v4.9  [终端]\n"
+            text = "MTK PreTool v5.0  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -352,7 +352,9 @@ class MainActivity : AppCompatActivity() {
  probe2   0xD7 不回显模式（发参数直接读状态）
  probe3   0xD7 参数分3段写(带间隔) → 读12字节
  probe4   0xD7 参数3段连写(无间隔) → 逐段读4字节
- probe5   0xD7 → 读8字节回显 → 读4字节状态（最关键）
+ probe5   0xD7 → 读8字节回显 → 读4字节状态
+ probe6   0xFD 与 0xD7 写能力对照
+ pre      上传 preloader 并跳转（0x201000）
  info     芯片/版本信息
  da       解析并显示 DA 容器
  upload   上传 DA1+DA2 并进入 DA 模式
@@ -363,7 +365,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.9  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v5.0  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -391,6 +393,8 @@ class MainActivity : AppCompatActivity() {
             "probe3" -> scope.launch { withExclusive { doProbe3() } }
             "probe4" -> scope.launch { withExclusive { doProbe4() } }
             "probe5" -> scope.launch { withExclusive { doProbe5() } }
+            "probe6" -> scope.launch { withExclusive { doProbe6() } }
+            "pre" -> scope.launch { withExclusive { doSendPreloader() } }
             else -> term("未知命令: $raw （help 查看）")
         }
     }
@@ -652,6 +656,81 @@ class MainActivity : AppCompatActivity() {
         } finally {
             port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
         }
+    }
+
+    /** probe6：同一会话里先 0xFD（已知可用）再 0xD7，对比写能力 */
+    private fun doProbe6() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val pl = manager.protocolOrNull() ?: run { term("协议未建立"); return }
+        port.setTimeout(3000)
+        try {
+            val hw = pl.getHwCode()
+            term("0xFD 读芯片: ${hw?.let { "0x%04X".format(it) } ?: "失败"}")
+            port.setTimeout(3000)
+            try {
+                port.write(byteArrayOf(0xD7.toByte()))
+                val e = port.readByteOrNull()
+                term("0xD7 写成功，回显: ${e?.let { "0x%02X".format(it) } ?: "无"}")
+            } catch (ex: Exception) {
+                term("0xD7 写失败: ${ex.message}")
+            }
+        } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
+    /** 上传 preloader 到 0x201000 并跳转（BROM→Preloader 模式） */
+    private fun doSendPreloader() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val f = java.io.File("/sdcard/Download/DSH-Go/preloader_raw_b.img")
+        if (!f.exists()) { term("缺 preloader: ${f.absolutePath}"); return }
+        var data = f.readBytes()
+        // 裁掉尾部零
+        var end = data.size
+        while (end > 0 && data[end - 1] == 0.toByte()) end--
+        data = data.copyOf(end)
+        term("preloader: ${data.size} 字节 (原始 ${f.length()})")
+
+        val addr = 0x00201000
+        port.setTimeout(5000)
+        try {
+            // 0xD7
+            port.write(byteArrayOf(0xD7.toByte()))
+            val e = port.readByteOrNull()
+            term("echo(0xD7)=${e?.let { "0x%02X".format(it) } ?: "无"}")
+            if (e == null) return
+            // 参数：addr + len + sig(0)
+            fun be(v: Int) = byteArrayOf(
+                ((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(),
+                ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte())
+            port.write(be(addr)); port.write(be(data.size)); port.write(be(0))
+            val back = try { port.readExact(8) } catch (ex: Exception) { null }
+            term("回显: ${back?.joinToString("") { "%02X".format(it) } ?: "超时"}")
+            if (back == null) return
+            // 数据
+            var off = 0
+            while (off < data.size) {
+                val n = minOf(0x2000, data.size - off)
+                port.write(data.copyOfRange(off, off + n))
+                off += n
+            }
+            port.write(ByteArray(0))
+            term("数据发送完成，等校验...")
+            port.setTimeout(10000)
+            val ck = try { port.readExact(4) } catch (ex: Exception) { null }
+            term("checksum: ${ck?.joinToString("") { "%02X".format(it) } ?: "超时"}")
+            val st = try { port.readExact(4) } catch (ex: Exception) { null }
+            term("status: ${st?.joinToString("") { "%02X".format(it) } ?: "超时"}")
+            if (st == null) return
+            // 跳转
+            port.write(byteArrayOf(0xD5.toByte()))
+            val e2 = port.readByteOrNull()
+            term("echo(0xD5)=${e2?.let { "0x%02X".format(it) } ?: "无"}")
+            port.write(be(addr))
+            val rb = try { port.readExact(4) } catch (ex: Exception) { null }
+            term("跳转回读: ${rb?.joinToString("") { "%02X".format(it) } ?: "超时"}")
+            term("若成功，设备应重枚举为 Preloader (PID 0x2000)")
+        } catch (e: Exception) {
+            term("pre 异常: ${e.message}")
+        } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
     private fun doVer() {
