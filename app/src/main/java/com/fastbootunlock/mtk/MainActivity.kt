@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v9.3
+ * MTK PreTool v10.0
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -85,6 +85,7 @@ class MainActivity : AppCompatActivity() {
                 val b = contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 if (b != null) {
                     selectedImage = b
+                    pendingImagePath = uri.path
                     term("已选镜像: ${b.size} 字节")
                     runOnUiThread { btnImg.text = "镜像: ${b.size / 1024} KB" }
                 }
@@ -129,7 +130,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v9.3  [终端]\n"
+            text = "MTK PreTool v10.0  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -424,7 +425,11 @@ class MainActivity : AppCompatActivity() {
  pre17    同 pre16，但每 512 字节补 ZLP
  raw      执行 seq.txt 指令序列（免编译）
  kaddr    设置寄存器基址（kaddr EE6C / kaddr EF24）
- kscan    扫描寄存器基址范围（kscan EE00 F000）
+ kscan    扫描寄存器基址范围
+ ant      直通 antumbra：ant pgpt / ant download boot xxx.img
+ pgpt     显示分区表（等价 ant pgpt）
+ readpart 读分区：readpart boot
+ writepart 写分区：writepart boot（先用「镜像」按钮选文件）
  pre18    0xD7 + 每包后读回显
  plen     诊断：发任意长度值看回显是否跟随（plen 300）
  re       强制目标机复位（跳到地址 0；旧名 tgtreset 也可用）
@@ -441,7 +446,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v9.3  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.0  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -498,6 +503,10 @@ class MainActivity : AppCompatActivity() {
             "pre17" -> scope.launch { withExclusive { doPre17() } }
             "raw" -> scope.launch { doRawSeq() }
             "kscan" -> scope.launch { doKscan() }
+            "ant" -> scope.launch { runAntumbra(full.removePrefix("ant").trim()) }
+            "pgpt" -> scope.launch { runAntumbra("pgpt") }
+            "readpart" -> scope.launch { runAntumbra("upload ${lastArg ?: ""} /sdcard/Download/DSH-Go/dump_${lastArg ?: "part"}.img") }
+            "writepart" -> scope.launch { runAntumbra("download ${lastArg ?: ""} ${pendingImagePath ?: ""}") }
             "kaddr" -> {
                 val v = lastArg ?: "EF24"
                 val f = java.io.File("/sdcard/Download/DSH-Go/kaddr.txt")
@@ -1023,6 +1032,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 解压内置 antumbra 且返回路径 */
+    private fun ensureAntumbra(): java.io.File? {
+        val f = java.io.File(filesDir, "antumbra")
+        if (f.exists() && f.length() > 1_000_000) return f
+        return try {
+            assets.open("fw/antumbra").use { input ->
+                f.outputStream().use { out -> input.copyTo(out) }
+            }
+            f.setExecutable(true)
+            term("已解压 antumbra: ${f.length()} 字节")
+            f
+        } catch (e: Exception) { term("解压 antumbra 失败: ${e.message}"); null }
+    }
+
+    /** 用 su 执行 antumbra 并把输出实时打到终端 */
+    private fun runAntumbra(args: String) {
+        val bin = ensureAntumbra() ?: return
+        if (!useRoot) { term("需要 ROOT 模式（antumbra 要访问 /dev/bus/usb）"); return }
+        val cmd = "${bin.absolutePath} $args"
+        term("> su -c $cmd")
+        scope.launch {
+            try {
+                val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+                p.inputStream.bufferedReader().use { r ->
+                    var line: String?
+                    while (r.readLine().also { line = it } != null) {
+                        val l = line ?: continue
+                        runOnUiThread { term.append(l + "\n") }
+                    }
+                }
+                val code = p.waitFor()
+                term("antumbra 退出码: $code")
+            } catch (e: Exception) { term("执行失败: ${e.message}") }
+        }
+    }
+
     private fun doKscan() {
         val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
         val args = lastArg
@@ -1261,6 +1306,7 @@ class MainActivity : AppCompatActivity() {
     private var parts: List<PartInfo> = emptyList()
     private var lastArg: String? = null
     private var selectedImage: ByteArray? = null
+    private var pendingImagePath: String? = null
 
     private fun doListParts() {
         val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }

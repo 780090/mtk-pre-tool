@@ -16,7 +16,7 @@ android {
         versionName = "1.0"
     }
     androidResources {
-        noCompress += listOf("bin", "img")
+        noCompress += listOf("bin", "img", "antumbra")
     }
 
     buildTypes {
