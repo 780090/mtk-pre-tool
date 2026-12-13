@@ -291,6 +291,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestOrConnect(dev: UsbDevice) {
         if (connected) return
+        if (uploadBusy || connecting.get()) return   // 上传中绝不重连
         if (usbManager.hasPermission(dev)) {
             if (connecting.compareAndSet(false, true)) {
                 scope.launch {
