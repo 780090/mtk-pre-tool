@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v3.8
+ * MTK PreTool v3.9
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -109,7 +109,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v3.8  [终端]\n"
+            text = "MTK PreTool v3.9  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -340,7 +340,8 @@ class MainActivity : AppCompatActivity() {
         when (cmd) {
             "help" -> term("""
 命令:
- probe    BROM 探测（0xD8 / 0xD7 参数宽度）
+ probe    BROM 探测（0xD8 / 0xD7 参数回显）
+ probe2   0xD7 不回显模式（发参数直接读状态）
  info     芯片/版本信息
  da       解析并显示 DA 容器
  upload   上传 DA1+DA2 并进入 DA 模式
@@ -350,7 +351,7 @@ class MainActivity : AppCompatActivity() {
  mode     ROOT/普通 切换
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.8  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.9  [终端]\n" }
             "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
             "info" -> {
                 val s = soc ?: run { term("未连接"); return }
@@ -366,6 +367,7 @@ class MainActivity : AppCompatActivity() {
             "ver" -> scope.launch { withExclusive { doVer() } }
             "gpt" -> scope.launch { withExclusive { doGpt() } }
             "probe" -> scope.launch { withExclusive { doProbe() } }
+            "probe2" -> scope.launch { withExclusive { doProbe2() } }
             else -> term("未知命令: $raw （help 查看）")
         }
     }
@@ -506,6 +508,33 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             term("  probe 异常: ${e.message}")
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
+    }
+
+    /** 不回显模式：0xD7 + 参数(不回显) → 读 4 字节状态 */
+    private fun doProbe2() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        port.setTimeout(3000)
+        try {
+            port.write(byteArrayOf(0xD7.toByte()))
+            val e = port.readByteOrNull()
+            term("echo(0xD7) = ${e?.let { "0x%02X".format(it) } ?: "无"}")
+            if (e == null) return
+            // 0x00200000 / 0x560D8 / 0x100 直发
+            port.write(byteArrayOf(0x00, 0x20, 0x00, 0x00))
+            port.write(byteArrayOf(0x00, 0x05, 0x60, 0xD8))
+            port.write(byteArrayOf(0x00, 0x00, 0x01, 0x00))
+            val b = try { port.readExact(4) } catch (ex: Exception) { null }
+            term("状态: ${b?.joinToString("") { "%02X".format(it) } ?: "无响应"}")
+            if (b != null) {
+                val le = (b[0].toInt() and 0xFF) or ((b[1].toInt() and 0xFF) shl 8) or
+                         ((b[2].toInt() and 0xFF) shl 16) or ((b[3].toInt() and 0xFF) shl 24)
+                term("  解析(LE)=0x%X%s".format(le, if (le == 0x1D0D) " ← SLA 授权" else if (le == 0) " ← OK!" else ""))
+            }
+        } catch (e: Exception) {
+            term("probe2 异常: ${e.message}")
         } finally {
             port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
         }

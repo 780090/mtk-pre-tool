@@ -105,8 +105,19 @@ class DaLoader(private val port: AndroidUsbPort) {
 
     // ---------- 上传 ----------
 
-    /** 必须在 port.transaction 内调用 */
+    /**
+     * 智能发送：先试「逐参数回显」，失败再试「不回显」模式
+     * （不同 BROM 版本对 SEND_DA 参数的回显行为不同）
+     */
     fun sendDa(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
+        if (sendDaEcho(da1, addr, sigLen)) return true
+        Log.w(TAG, "回显模式失败，改试「不回显」模式")
+        drainQuiet(200)
+        return sendDaNoEcho(da1, addr, sigLen)
+    }
+
+    /** 模式 A：逐参数回显（mtkclient 标准行为） */
+    private fun sendDaEcho(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
         saveTimeout()
         port.setTimeout(5000)
         try {
@@ -126,6 +137,29 @@ class DaLoader(private val port: AndroidUsbPort) {
             return uploadData(data, chk)
         } catch (e: Exception) {
             Log.e(TAG, "sendDa 异常: ${e.message}")
+            return false
+        } finally {
+            port.setTimeout(savedTimeout)
+        }
+    }
+
+    /** 模式 B：只 echo 命令字节，参数直接发，然后读 4 字节状态 */
+    private fun sendDaNoEcho(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
+        saveTimeout()
+        port.setTimeout(5000)
+        try {
+            val (data, chk) = prepareData(da1, sigLen)
+            if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { Log.e(TAG, "[B] 0xD7 echo 失败"); return false }
+            port.write(be32(addr))
+            port.write(be32(data.size))
+            port.write(be32(sigLen))
+            val st = readU32Le() ?: run { Log.e(TAG, "[B] 状态读取失败"); return false }
+            Log.i(TAG, "[B] 状态: 0x%X".format(st))
+            if (st == STATUS_SLA_REQUIRED) { Log.e(TAG, "[B] 需要 SLA 授权"); return false }
+            if (st != 0) { Log.e(TAG, "[B] 被拒绝 0x%X".format(st)); return false }
+            return uploadData(data, chk)
+        } catch (e: Exception) {
+            Log.e(TAG, "[B] 异常: ${e.message}")
             return false
         } finally {
             port.setTimeout(savedTimeout)
