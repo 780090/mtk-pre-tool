@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * MTK PreTool v3.2
+ * MTK PreTool v3.3
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -98,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v3.2  [终端]\n"
+            text = "MTK PreTool v3.3  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -187,6 +187,20 @@ class MainActivity : AppCompatActivity() {
         term("XML: ${if (xmlUri == null) "未选(不启用)" else queryName(xmlUri!!)}")
         term("请让目标机进入 BROM/Preloader 并接上 OTG")
         scanOnce()
+        startPollLoop()
+    }
+
+    /** 每 2 秒扫描一次，直到连上 */
+    private fun startPollLoop() {
+        scope.launch {
+            repeat(300) {
+                if (connected || !running) return@launch
+                val devs = manager.scan()
+                if (devs.isNotEmpty()) { devs.forEach { requestOrConnect(it) } }
+                kotlinx.coroutines.delay(2000)
+            }
+            term("监听超时（10 分钟）")
+        }
     }
 
     private fun scanOnce() {
@@ -254,7 +268,7 @@ class MainActivity : AppCompatActivity() {
  mode     ROOT/普通 切换
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.2  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.3  [终端]\n" }
             "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
             "info" -> {
                 val s = soc ?: run { term("未连接"); return }
@@ -270,6 +284,44 @@ class MainActivity : AppCompatActivity() {
             "ver" -> scope.launch { doVer() }
             "gpt" -> scope.launch { doGpt() }
             else -> term("未知命令: $raw （help 查看）")
+        }
+    }
+
+    /** 读文件：SAF URI 优先；否则读 app 目录；ROOT 模式可读任意路径 */
+    private fun readFile(uri: Uri?, defaultName: String): ByteArray? {
+        if (uri != null) {
+            return try {
+                contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            } catch (e: Exception) {
+                term("读取所选文件失败: ${e.message}"); null
+            }
+        }
+        val dir = getExternalFilesDir("da") ?: filesDir
+        val f = File(dir, defaultName)
+        if (f.exists() && f.canRead()) return try { f.readBytes() } catch (e: Exception) { null }
+        if (useRoot) {
+            return rootCat(f.absolutePath)
+                ?: rootCat("/sdcard/Download/DSH-Go/mtk-da/$defaultName")
+                ?: rootCat("/sdcard/Download/DSH-Go/$defaultName")
+        }
+        term("缺少 $defaultName（请用「选择 DA 文件」或放到 ${f.parent}）")
+        return null
+    }
+
+    /** su -c cat 读任意路径 */
+    private fun rootCat(path: String): ByteArray? {
+        return try {
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat '$path'"))
+            val data = p.inputStream.readBytes()
+            val err = p.errorStream.readBytes().toString(Charsets.UTF_8).trim()
+            p.waitFor()
+            if (data.isEmpty()) {
+                if (err.isNotEmpty()) term("ROOT 读取失败($path): $err")
+                null
+            } else data
+        } catch (e: Exception) {
+            term("ROOT 执行失败: ${e.message}")
+            null
         }
     }
 
