@@ -194,10 +194,17 @@ class PlProtocol(private val port: MtkPort) {
     private fun echoCmd(cmd: Int): Boolean {
         return try {
             port.writeByte(cmd.toByte())
-            val resp = port.readByteOrNull() ?: return false
-            val ok = resp == cmd.toByte()
-            if (!ok) Log.w(TAG, "echo 不匹配: 期望 0x%02X 实收 0x%02X".format(cmd, resp))
-            ok
+            // Preloader 模式会周期吐 0xDC（波特率切换/心跳）；最多跳 8 个噪声字节
+            var tries = 0
+            while (tries++ < 8) {
+                val resp = port.readByteOrNull() ?: return false
+                val v = resp.toInt() and 0xFF
+                if (v == 0xDC) { Log.d(TAG, "跳过 0xDC 噪声"); continue }
+                if (v == (cmd and 0xFF)) return true
+                Log.w(TAG, "echo 不匹配: 期望 0x%02X 实收 0x%02X".format(cmd, v))
+                return false
+            }
+            false
         } catch (e: Exception) {
             Log.e(TAG, "echoCmd 异常: ${e.message}")
             false

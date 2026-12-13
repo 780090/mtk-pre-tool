@@ -110,6 +110,21 @@ class AndroidUsbPort private constructor(
     /** 端口级互斥锁：命令事务持锁，keep-alive 用 tryLock 让路 */
     private val ioLock = java.util.concurrent.locks.ReentrantLock()
 
+    /** 读到静默为止（丢弃内容），返回丢弃字节数。Preloader 模式会周期性吐 0xDC，必须先排空 */
+    fun drainQuiet(quietMs: Long = 300, maxBytes: Int = 4096): Int {
+        ioLock.lock()
+        try {
+            var total = 0
+            var last = System.currentTimeMillis()
+            while (total < maxBytes && System.currentTimeMillis() - last < quietMs) {
+                val n = connection.bulkTransfer(epIn, rxTmp, 0, rxTmp.size, 100)
+                if (n > 0) { total += n; last = System.currentTimeMillis() }
+            }
+            rxBuf.reset()
+            return total
+        } finally { ioLock.unlock() }
+    }
+
     /** 清除端点 STALL（kamakiri 触发 GET_DESCRIPTOR 后必须清，否则后续 bulk 全 -1） */
     fun clearHalt(epAddress: Int) {
         try {
