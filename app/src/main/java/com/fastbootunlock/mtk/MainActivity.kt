@@ -134,7 +134,7 @@ class MainActivity : AppCompatActivity() {
                     val ok = manager.uploadDa(this@MainActivity, state.soc) { msg -> log("  $msg") }
                     if (!ok) {
                         log("DA 上传失败 ✗")
-                        return@launch
+                        return
                     }
                     log("DA 模式就绪 ✓")
 
