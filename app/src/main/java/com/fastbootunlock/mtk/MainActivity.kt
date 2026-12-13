@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v3.9
+ * MTK PreTool v4.0
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -109,7 +109,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v3.9  [终端]\n"
+            text = "MTK PreTool v4.0  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -256,10 +256,10 @@ class MainActivity : AppCompatActivity() {
                 val port = manager.activePortOrNull()
                 if (pl == null || port == null) continue
                 // tx 内拿不到锁就跳过，绝不打断正在进行的命令
-                val ok = port.tryTransaction { pl.stayStill() }
-                if (!ok && port.tryTransaction { true }) {
+                val got = port.tryTransaction { pl.stayStill() }
+                if (!got) {
                     fails++
-                    if (fails == 3) term("⚠ keep-alive 连续失败")
+                    if (fails == 10) { term("⚠ keep-alive 失败 10 次（设备可能已掉线）"); fails = 0 }
                 } else fails = 0
             }
         }
@@ -351,7 +351,7 @@ class MainActivity : AppCompatActivity() {
  mode     ROOT/普通 切换
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.9  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.0  [终端]\n" }
             "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
             "info" -> {
                 val s = soc ?: run { term("未连接"); return }

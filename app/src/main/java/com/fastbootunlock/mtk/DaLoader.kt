@@ -110,10 +110,56 @@ class DaLoader(private val port: AndroidUsbPort) {
      * （不同 BROM 版本对 SEND_DA 参数的回显行为不同）
      */
     fun sendDa(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
+        if (sendDaPipelined(da1, addr, sigLen)) return true
+        Log.w(TAG, "流水线模式失败，回退逐参数模式")
+        drainQuiet(300)
         if (sendDaEcho(da1, addr, sigLen)) return true
-        Log.w(TAG, "回显模式失败，改试「不回显」模式")
-        drainQuiet(200)
+        Log.w(TAG, "再回退「不回显」模式")
+        drainQuiet(300)
         return sendDaNoEcho(da1, addr, sigLen)
+    }
+
+    /**
+     * 流水线模式（实测 BROM 行为）：
+     *   写 0xD7 → 读回显 0xD7 → 一次写 12 字节参数 → 读 12 字节回显 → 读 4 字节状态
+     * probe2 实测：设备会把 addr 回显出来，但只有在参数写完后才回。
+     */
+    private fun sendDaPipelined(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
+        saveTimeout()
+        port.setTimeout(5000)
+        try {
+            val (data, chk) = prepareData(da1, sigLen)
+            if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { Log.e(TAG, "[P] 0xD7 echo 失败"); return false }
+
+            val params = be32(addr) + be32(data.size) + be32(sigLen)
+            port.write(params)
+            val back = ByteArray(12)
+            var got = 0
+            while (got < 12) {
+                val b = port.readByteOrNull() ?: break
+                back[got++] = b
+            }
+            if (got != 12) {
+                Log.e(TAG, "[P] 参数回显只收到 $got/12: ${back.copyOf(got).toHex()}")
+                drainQuiet(200)
+                return false
+            }
+            if (!back.contentEquals(params)) {
+                Log.e(TAG, "[P] 回显不匹配 发=${params.toHex()} 收=${back.toHex()}")
+                drainQuiet(200)
+                return false
+            }
+            val st = readU32Le() ?: run { Log.e(TAG, "[P] 状态读取失败"); return false }
+            Log.i(TAG, "[P] 状态: 0x%X".format(st))
+            if (st == STATUS_SLA_REQUIRED) { Log.e(TAG, "[P] 需要 SLA 授权"); return false }
+            if (st != 0) { Log.e(TAG, "[P] 被拒绝 0x%X".format(st)); return false }
+            return uploadData(data, chk)
+        } catch (e: Exception) {
+            Log.e(TAG, "[P] 异常: ${e.message}")
+            return false
+        } finally {
+            port.setTimeout(savedTimeout)
+        }
     }
 
     /** 模式 A：逐参数回显（mtkclient 标准行为） */
