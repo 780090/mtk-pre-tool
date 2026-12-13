@@ -59,13 +59,14 @@ object DaContainer {
         if (id != HEADER_ID) {
             return DaContainerInfo(false, 0, emptyList(), "id 不匹配: $id")
         }
-        // 验证 magic (offset 32+64=96)
-        val magic = le32(data, 96).toLong() and 0xFFFFFFFFL
+        // 头部布局: id[32] + desc[64] = 96, 然后 version(96) + magic(100) + daCount(104)
+        val version = le32(data, 96)
+        val magic = le32(data, 100).toLong() and 0xFFFFFFFFL
         if (magic != DA_MAGIC) {
             return DaContainerInfo(false, 0, emptyList(), "magic 错误: 0x%08X".format(magic))
         }
-        val daCount = le32(data, 104)  // magic 在 100, daCount 在 104
-        Log.i(TAG, "容器有效: ${daCount} 个 DA 条目, ${data.size} 字节")
+        val daCount = le32(data, 104)
+        Log.i(TAG, "容器有效: version=$version magic=0x%08X 条目=$daCount 大小=${data.size}".format(magic))
 
         val entries = mutableListOf<DaEntry>()
         var pos = HEADER_SIZE

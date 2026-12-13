@@ -47,7 +47,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         statusText = TextView(this).apply { textSize = 13f; setPadding(40, 80, 40, 40) }
         setContentView(ScrollView(this).apply { addView(statusText) })
-        statusText.text = "MTK PreTool v1.1\n\n初始化..."
+        statusText.text = "MTK PreTool v1.9\n\n初始化..."
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         manager = MtkDeviceManager(usbManager)
 
@@ -96,6 +96,7 @@ class MainActivity : AppCompatActivity() {
                     try {
                         val daBytes = assets.open("da/MTK_DA_V5.bin").readBytes()
                         val info = DaContainer.parse(daBytes)
+                        if (!info.valid) log("解析失败原因: ${info.error}")
                         log("DA 容器: ${info.daCount} 条目")
                         val entry = DaContainer.findEntry(daBytes, state.soc.daCode)
                         if (entry != null) {
