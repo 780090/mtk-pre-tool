@@ -128,6 +128,9 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         }
     }
 
+    /** 当前 Preloader 协议对象（keep-alive 用） */
+    fun protocolOrNull(): PlProtocol? = protocol
+
     /** 当前端口（终端命令用） */
     fun activePortOrNull(): AndroidUsbPort? = port
 

@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * MTK PreTool v3.3
+ * MTK PreTool v3.4
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -98,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v3.3  [终端]\n"
+            text = "MTK PreTool v3.4  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -153,10 +153,13 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- UI 辅助 ----------
 
+    private fun ts(): String = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+
     private fun term(msg: String) {
         Log.i(TAG, msg)
+        val line = if (msg.startsWith("> ")) msg else "[${ts()}] $msg"
         runOnUiThread {
-            term.append("\n$msg")
+            term.append("\n$line")
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
         }
     }
@@ -188,6 +191,58 @@ class MainActivity : AppCompatActivity() {
         term("请让目标机进入 BROM/Preloader 并接上 OTG")
         scanOnce()
         startPollLoop()
+        startMonitor()
+    }
+
+    /** 实时监视：每秒检查设备列表，掉线/上线都提示 */
+    private fun startMonitor() {
+        scope.launch {
+            var lastSet = mutableSetOf<String>()
+            var keepAliveJob: kotlinx.coroutines.Job? = null
+            repeat(3600) {
+                if (!running) return@launch
+                val devs = manager.scan()
+                val cur = devs.map { "${it.deviceId}:${it.productId}" }.toMutableSet()
+                val added = cur - lastSet
+                val removed = lastSet - cur
+                if (added.isNotEmpty()) {
+                    added.forEach { k ->
+                        val pid = k.split(":")[1].toIntOrNull() ?: 0
+                        term("● 设备上线 PID=0x%04X%s".format(pid, when (pid) {
+                            0x0003 -> " (BROM)"; 0x2000 -> " (Preloader)"; 0x2001 -> " (DA)"; 0x201C -> " (Android)"; else -> ""
+                        }))
+                    }
+                    devs.forEach { requestOrConnect(it) }
+                    if (keepAliveJob == null) keepAliveJob = startKeepAlive()
+                }
+                if (removed.isNotEmpty()) {
+                    if (cur.isEmpty()) {
+                        term("○ 设备已断开")
+                        connected = false
+                        soc = null
+                        daBytesCache = null
+                        runOnUiThread { btnStart.text = "监听中... (等待设备)" }
+                    }
+                }
+                lastSet = cur
+                kotlinx.coroutines.delay(1000)
+            }
+        }
+    }
+
+    /** 每秒发 0x80 保持设备在线（防掉线） */
+    private fun startKeepAlive(): kotlinx.coroutines.Job? {
+        val pl = manager.protocolOrNull() ?: return null
+        return scope.launch {
+            var fails = 0
+            while (running) {
+                kotlinx.coroutines.delay(1000)
+                if (manager.protocolOrNull() == null) { kotlinx.coroutines.delay(500); continue }
+                val ok = try { pl.stayStill() } catch (e: Exception) { false }
+                if (!ok) { fails++; if (fails == 3) term("⚠ keep-alive 连续失败，设备可能已掉线") }
+                else fails = 0
+            }
+        }
     }
 
     /** 每 2 秒扫描一次，直到连上 */
@@ -268,7 +323,7 @@ class MainActivity : AppCompatActivity() {
  mode     ROOT/普通 切换
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.3  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.4  [终端]\n" }
             "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
             "info" -> {
                 val s = soc ?: run { term("未连接"); return }

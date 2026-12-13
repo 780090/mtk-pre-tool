@@ -225,6 +225,21 @@ class PlProtocol(private val port: MtkPort) {
         }
     }
 
+    /**
+     * 保持在线（0x80 StayStill），防止 BROM/Preloader 超时掉线
+     * MTKAuthBypassTool 等工具靠这个把设备"钉住"
+     */
+    fun stayStill(): Boolean {
+        return try {
+            port.setTimeout(800)
+            val ok = echoCmd(MtkCommand.StayStill.code)
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+            ok
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     fun echo(data: ByteArray): Boolean {
         return try {
             port.write(data)
