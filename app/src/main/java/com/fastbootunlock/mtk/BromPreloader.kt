@@ -617,6 +617,47 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
+    /** 逐包排空并校验回显长度，返回 false 表示错位 */
+    fun sendPreloaderStrict(file: ByteArray): Boolean {
+        port.setTimeout(5000)
+        try {
+            val len = sizeOf(file) ?: return run { log("[PRE15] 长度缺失"); false }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE15] 0xF1 无回显"); return false }
+            port.write(be32(FIRST_PACKET))
+            val e1 = port.readSome(4, 2000)
+            log("[PRE15] 长度回显 ${e1.size}B: ${e1.joinToString("") { "%02X".format(it) }}")
+
+            var off = 0
+            var anomalies = 0
+            while (off < len) {
+                val n = minOf(0x200, len - off)
+                port.write(file, off, n)
+                off += n
+                val d = drainCount(0x2000)
+                if (d != n && d != n + 32) {
+                    anomalies++
+                    if (anomalies <= 5) log("[PRE15] 包@0x%X 回显 %d 字节（期望 %d 或 %d）".format(off, d, n, n + 32))
+                }
+                if (off == FIRST_PACKET) log("[PRE15] 首包完成（异常 $anomalies 次）")
+                if (off % 0x10000 < 0x200 && off > 0x200) log("[PRE15] 进度 $off/$len")
+            }
+            val tail = drainCount(0x8000)
+            log("[PRE15] 写完 $len 字节，异常 $anomalies 次，尾部回显 $tail")
+            return anomalies == 0
+        } catch (e: Exception) { log("[PRE15] 异常: ${e.message}"); return false }
+        finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
+    /** 排空并返回字节数 */
+    private fun drainCount(cap: Int): Int {
+        var total = 0; var idle = 0
+        while (total < cap && idle < 1) {
+            val c = port.readSome(0x400, 400)
+            if (c.isEmpty()) idle++ else { idle = 0; total += c.size }
+        }
+        return total
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)
