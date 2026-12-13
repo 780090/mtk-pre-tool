@@ -23,7 +23,8 @@ enum class MtkCommand(val code: Int) {
     SendEppParam(0xD9), SysRegionAccess(0xDA), Uart1LogEn(0xDB),
     Uart1SetBaudrate(0xDC), GetBromLog(0xDD), JumpDa64(0xDE), GetBromLogWithStatus(0xDF),
     SendCert(0xE0), GetMeId(0xE1), SendAuth(0xE2), SlaChallenge(0xE3),
-    GenExpirationId(0xE4), SendRootCert(0xE5), GetRootCertInfo(0xE6);
+    GenExpirationId(0xE4), SendRootCert(0xE5), GetRootCertInfo(0xE6), GetSocId(0xE7), SendCertWithStatus(0xE8),
+    Zeroization(0xF0), GetPlCap(0xFB), GetHwSwVer(0xFC), GetHwCode(0xFD), GetPlVer(0xFE), GetBrVer(0xFF);
 }
 
 /** 握手状态 */
@@ -125,33 +126,59 @@ class PlProtocol(private val port: MtkPort) {
      * 读取硬件代码（芯片 ID）
      * MT6989 = 0x6989（天玑 9300+）
      */
+    /**
+     * 读取硬件代码（芯片 ID）
+     * 协议（antumbra 原版）:
+     *   echo([0xFD], 1)        → 发命令 + 读 1 字节回显
+     *   read_u16_be()          → 读 2 字节硬件代码（大端）
+     *   status_ok              → 读 1 字节状态（0=OK）
+     */
     fun getHwCode(): Int? {
         return try {
-            port.writeByte(MtkCommand.GetTargetConfig.code.toByte())
-            port.writeByte(MtkCommand.GetTargetConfig.code.toByte())
-            // 读 2 字节硬件代码（大端）
+            if (!echoCmd(MtkCommand.GetHwCode.code)) return null
             val b = port.readExact(2)
-            ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
+            val hw = ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
+            checkStatus()
+            hw
         } catch (e: Exception) {
             Log.e(TAG, "getHwCode 失败: ${e.message}")
             null
         }
     }
 
+    /** echo 命令字节：发命令 + 读 1 字节回显 */
+    private fun echoCmd(cmd: Int): Boolean {
+        try {
+            port.writeByte(cmd.toByte())
+            val resp = port.readByteOrNull() ?: return false
+            return resp == cmd.toByte()
+        } catch (e: Exception) {
+            Log.e(TAG, "echoCmd 失败: ${e.message}")
+            return false
+        }
+    }
+
+    /** 读状态字节（0 = OK） */
+    private fun checkStatus() {
+        val st = port.readByteOrNull()
+        if (st != null && st != 0.toByte()) {
+            Log.w(TAG, "命令状态异常: 0x%02X".format(st))
+        }
+    }
+
     /**
-     * 读取硬件/软件版本
-     * @return (hw_sub, hw_ver, sw_ver) 或 null
+     * 读取版本信息
+     * 协议: echo([0xFC],1) → 3× u16be → status
      */
     fun getHwSwVer(): Triple<Int, Int, Int>? {
         return try {
-            port.writeByte(MtkCommand.GetTargetConfig.code.toByte())
-            port.writeByte(0x00)
+            if (!echoCmd(MtkCommand.GetHwSwVer.code)) return null
             val b = port.readExact(6)
-            Triple(
-                (b[0].toInt() and 0xFF) shl 8 or (b[1].toInt() and 0xFF),
-                (b[2].toInt() and 0xFF) shl 8 or (b[3].toInt() and 0xFF),
-                (b[4].toInt() and 0xFF) shl 8 or (b[5].toInt() and 0xFF),
-            )
+            val hwSub = ((b[0].toInt() and 0xFF) shl 8) or (b[1].toInt() and 0xFF)
+            val hwVer = ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF)
+            val swVer = ((b[4].toInt() and 0xFF) shl 8) or (b[5].toInt() and 0xFF)
+            checkStatus()
+            Triple(hwSub, hwVer, swVer)
         } catch (e: Exception) {
             Log.e(TAG, "getHwSwVer 失败: ${e.message}")
             null
