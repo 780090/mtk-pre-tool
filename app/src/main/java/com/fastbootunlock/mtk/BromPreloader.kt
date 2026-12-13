@@ -350,6 +350,39 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
+    /** 回显后发数据，每 0x2000 插 ZLP（与 DA 上传一致） */
+    fun sendPreloaderWithZlp(file: ByteArray): Boolean {
+        port.setTimeout(5000)
+        try {
+            val len = sizeOf(file) ?: return run { log("[PRE8] 长度缺失"); false }
+            if (len <= 0 || len > file.size) { log("[PRE8] 长度异常"); return false }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE8] 0xF1 无回显"); return false }
+            log("[PRE8] 0xF1 OK，总长=0x%X".format(len))
+            port.write(be32(len))
+            val echo = port.readSome(4, 3000)
+            log("[PRE8] 回显 ${echo.size}B: ${echo.joinToString("") { "%02X".format(it) }}")
+
+            var off = 0
+            while (off < len) {
+                val n = minOf(0x200, len - off)
+                port.write(file, off, n)
+                off += n
+                if (off % 0x2000 == 0) port.writeZlp()
+            }
+            port.writeZlp()
+            log("[PRE8] 数据+ZLP 写完 0x%X 字节，等校验".format(len))
+            val ck = readU16() ?: run { log("[PRE8] 校验超时"); return false }
+            log("[PRE8] 校验 收=0x%04X 算=0x%04X".format(ck, checksum(file, 0, len)))
+            repeat(5) { i ->
+                val s = readU16()
+                log("[PRE8] 状态[$i]=${s?.let { "0x%04X".format(it) } ?: "超时"}")
+                if (s == null || s >= 0x1000) return false
+            }
+            log("[PRE8] 完成 ✓"); return true
+        } catch (e: Exception) { log("[PRE8] 异常: ${e.message}"); return false }
+        finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)
