@@ -47,7 +47,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         statusText = TextView(this).apply { textSize = 13f; setPadding(40, 80, 40, 40) }
         setContentView(ScrollView(this).apply { addView(statusText) })
-        statusText.text = "MTK PreTool v2.6\n\n初始化..."
+        statusText.text = "MTK PreTool v3.0-lite\n\n初始化..."
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         manager = MtkDeviceManager(usbManager)
 
@@ -92,70 +92,61 @@ class MainActivity : AppCompatActivity() {
                 log("准备就绪（DA 上传待启用）")
                 // M3: 按代际选择协议
                 try {
-                    // ===== 1) DA 容器解析 =====
+                    // ===== 1) 外部 DA 文件 =====
+                    val daDir = getExternalFilesDir("da") ?: filesDir
+                    log("DA 目录: ${daDir.absolutePath}")
+                    val daName = manager.daOverride ?: manager.daFileName(state.soc)
+                    val daBytes = try { java.io.File(daDir, daName).readBytes() } catch (e: Exception) {
+                        log("读取 $daName 失败: ${e.message}")
+                        null
+                    }
+                    if (daBytes == null) return
+
+                    // ===== 2) DA 容器解析 =====
                     var da1: ByteArray? = null
                     var da2: ByteArray? = null
                     var r1: DaRegion? = null
                     var r2: DaRegion? = null
-                    try {
-                        val daBytes = assets.open("da/MTK_DA_V5.bin").readBytes()
-                        val info = DaContainer.parse(daBytes)
-                        if (!info.valid) log("解析失败: ${info.error}")
-                        log("DA 容器: ${info.daCount} 条目")
-                        val entry = DaContainer.findEntry(daBytes, state.soc.daCode)
-                        if (entry != null) {
-                            log("找到芯片 DA: hw=0x%04X regions=%d".format(entry.hwCode, entry.regionCount))
-                            da1 = DaContainer.extractDa1(daBytes, entry)
-                            da2 = DaContainer.extractDa2(daBytes, entry)
-                            r1 = entry.regions.getOrNull(if (entry.regionCount == 2) 0 else 1)
-                            r2 = entry.regions.getOrNull(if (entry.regionCount == 2) 1 else 2)
-                            log("DA1=${da1?.size ?: 0} @0x%08X sig=%d".format(r1?.addr ?: 0, r1?.sigLen ?: 0))
-                            log("DA2=${da2?.size ?: 0} @0x%08X".format(r2?.addr ?: 0))
-                        } else log("容器里没有 0x%04X".format(state.soc.daCode))
-                    } catch (e: Exception) {
-                        log("DA 解析失败: ${e.message}")
-                    }
+                    val info = DaContainer.parse(daBytes)
+                    if (!info.valid) log("解析失败: ${info.error}")
+                    log("DA 容器: ${info.daCount} 条目")
+                    val entry = DaContainer.findEntry(daBytes, state.soc.daCode)
+                    if (entry != null) {
+                        log("找到芯片 DA: hw=0x%04X regions=%d".format(entry.hwCode, entry.regionCount))
+                        da1 = DaContainer.extractDa1(daBytes, entry)
+                        da2 = DaContainer.extractDa2(daBytes, entry)
+                        r1 = entry.regions.getOrNull(if (entry.regionCount == 2) 0 else 1)
+                        r2 = entry.regions.getOrNull(if (entry.regionCount == 2) 1 else 2)
+                        log("DA1=${da1?.size ?: 0} @0x%08X sig=%d".format(r1?.addr ?: 0, r1?.sigLen ?: 0))
+                        log("DA2=${da2?.size ?: 0} @0x%08X".format(r2?.addr ?: 0))
+                    } else log("容器里没有 0x%04X".format(state.soc.daCode))
 
-                    // ===== 2) DA_BR 自检（只解析）=====
+                    // ===== 3) BROM 诊断（非破坏性查询）=====
                     try {
-                        val br = assets.open("da/DA_BR.bin").readBytes()
-                        val bi = DaContainer.parse(br)
-                        if (bi.valid && bi.entries.isNotEmpty()) {
-                            val e = bi.entries[0]
-                            log("[DA_BR] hw=0x%04X regions=%d DA1=%d DA2=%d".format(
-                                e.hwCode, e.regionCount,
-                                DaContainer.extractDa1(br, e)?.size ?: 0,
-                                DaContainer.extractDa2(br, e)?.size ?: 0))
-                        } else log("[DA_BR] 解析失败: ${bi.error}")
-                    } catch (e: Exception) { log("[DA_BR] ${e.message}") }
+                        val pl = PlProtocol(state.port)
+                        val cfg = pl.getTargetConfig()
+                        log("[BROM] GetTargetConfig: ${cfg ?: "无响应"}")
+                    } catch (e: Exception) { log("[BROM] 诊断异常: ${e.message}") }
 
-                    // ===== 3) 上传 DA 并进入 DA 模式 =====
+                    // ===== 4) 上传 DA =====
+                    if (da1 == null || r1 == null) { log("DA1 缺失，跳过上传"); return }
                     log("\n=== 上传 DA ===")
-                    val ok = manager.uploadDa(this@MainActivity, state.soc) { msg -> log("  $msg") }
-                    if (!ok) {
-                        log("DA 上传失败 ✗")
-                        return
-                    }
+                    val ok = manager.uploadDa(daBytes, state.soc) { msg -> log("  $msg") }
+                    if (!ok) { log("DA 上传失败 ✗"); return }
                     log("DA 模式就绪 ✓")
 
-                    // ===== 4) DA 已就绪，测试协议 =====
+                    // ===== 5) 协议测试 =====
                     try {
                         if (state.soc.generation == "V6") {
                             val v6 = V6DaProtocol(state.port)
-                            val info = v6.getDaInfo()
-                            log("GET-DA-INFO: ${if (info) "OK" else "无响应"}")
-                            v6.readPartitionTable()
-                            log("READ-PARTITION-TABLE 已发送")
+                            log("GET-DA-INFO: ${if (v6.getDaInfo()) "OK" else "无响应"}")
                         } else {
                             val v5 = V5DaProtocol(state.port)
                             val pt = v5.getPacketLength()
                             log("包长度: write=${pt.first} read=${pt.second}")
-                            val ver = v5.getDaVersion()
-                            log("DA 版本: $ver")
+                            log("DA 版本: ${v5.getDaVersion()}")
                         }
-                    } catch (e: Exception) {
-                        log("协议测试失败: ${e.message}")
-                    }
+                    } catch (e: Exception) { log("协议测试失败: ${e.message}") }
                 } catch (e: Exception) {
                     log("连接流程异常: ${e.message}")
                 }

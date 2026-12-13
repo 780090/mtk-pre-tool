@@ -204,6 +204,27 @@ class PlProtocol(private val port: MtkPort) {
         }
     }
 
+    /**
+     * 读目标配置（0xD8）
+     * 返回前 8 字节的十六进制；无响应返回 null
+     */
+    fun getTargetConfig(): String? {
+        return try {
+            if (!echoCmd(MtkCommand.GetTargetConfig.code)) {
+                Log.w(TAG, "0xD8 echo 失败")
+                return null
+            }
+            port.setTimeout(2000)
+            val b = port.readExact(8)
+            b.joinToString("") { "%02X".format(it) }
+        } catch (e: Exception) {
+            Log.w(TAG, "getTargetConfig: ${e.message}")
+            null
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
+    }
+
     fun echo(data: ByteArray): Boolean {
         return try {
             port.write(data)

@@ -83,15 +83,8 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
      * 3. V5: 读 0xC0 → SYNC → SETUP_ENV → SETUP_HW_INIT → bootTo(DA2)
      *    V6: 等 CMD:START → 初始化序列
      */
-    fun uploadDa(context: Context, soc: SocInfo, progress: (String) -> Unit = {}): Boolean {
+    fun uploadDa(daBytes: ByteArray, soc: SocInfo, progress: (String) -> Unit = {}): Boolean {
         val p = port ?: run { progress("端口未连接"); return false }
-        val daName = daOverride ?: daFileName(soc)
-        val daBytes = try {
-            context.assets.open("da/$daName").readBytes()
-        } catch (e: Exception) {
-            progress("读取 $daName 失败: ${e.message}")
-            return false
-        }
         progress("DA 容器: ${daBytes.size} 字节")
 
         val entry = DaContainer.findEntry(daBytes, soc.daCode)
