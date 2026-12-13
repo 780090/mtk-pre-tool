@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * MTK PreTool v3.5
+ * MTK PreTool v3.6
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -48,13 +48,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnXml: Button
     private lateinit var btnMode: Button
     private lateinit var manager: MtkDeviceManager
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(
+        Dispatchers.IO + kotlinx.coroutines.SupervisorJob() +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "协程异常: ${e.message}")
+            runOnUiThread { term.append("\n[!] 异常: ${e.message}") }
+        })
 
     private var useRoot = false
     private var daUri: Uri? = null
     private var xmlUri: Uri? = null
-    private var running = false
-    private var connected = false
+    @Volatile private var running = false
+    @Volatile private var connected = false
     private var soc: SocInfo? = null
     private var daBytesCache: ByteArray? = null
     private val requested = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
@@ -64,7 +69,7 @@ class MainActivity : AppCompatActivity() {
     private var keepAliveJobRef: kotlinx.coroutines.Job? = null
 
     private val pickDa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { daUri = uri; refreshButtons(); term("已选择 DA: ${queryName(uri)} (自定义)") }
+        if (uri != null) { daUri = uri; daBytesCache = null; refreshButtons(); term("已选择 DA: ${queryName(uri)} (自定义)") }
     }
     private val pickXml = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { xmlUri = uri; refreshButtons(); term("已选择 XML: ${queryName(uri)}") }
@@ -103,7 +108,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v3.5  [终端]\n"
+            text = "MTK PreTool v3.6  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -231,6 +236,8 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread { btnStart.text = "监听中... (等待设备)" }
                     }
                 }
+                // 设备集合变化（含同 PID 重枚举）也允许重连
+                if (cur != lastSet) connected = false
                 lastSet = cur
                 kotlinx.coroutines.delay(1000)
             }
@@ -238,19 +245,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 每秒发 0x80 保持设备在线（防掉线） */
-    private fun startKeepAlive(): kotlinx.coroutines.Job? {
-        val pl = manager.protocolOrNull() ?: return null
+    private fun startKeepAlive(): kotlinx.coroutines.Job {
         return scope.launch {
             var fails = 0
             while (running) {
                 kotlinx.coroutines.delay(1000)
-                if (manager.protocolOrNull() == null) { kotlinx.coroutines.delay(500); continue }
+                val pl = manager.protocolOrNull()        // 每轮重新取（重连后是新对象）
                 val port = manager.activePortOrNull()
-                if (port == null || port.exclusive) continue   // 命令进行中，跳过本次保活
-                port.beginExclusive()
-                val ok = try { pl.stayStill() } catch (e: Exception) { false } finally { port.endExclusive() }
-                if (!ok) { fails++; if (fails == 3) term("⚠ keep-alive 连续失败，设备可能已掉线") }
-                else fails = 0
+                if (pl == null || port == null) continue
+                // tx 内拿不到锁就跳过，绝不打断正在进行的命令
+                val ok = port.tryTransaction { pl.stayStill() }
+                if (!ok && port.tryTransaction { true }) {
+                    fails++
+                    if (fails == 3) term("⚠ keep-alive 连续失败")
+                } else fails = 0
             }
         }
     }
@@ -314,9 +322,8 @@ class MainActivity : AppCompatActivity() {
                 term("输入 help 查看命令")
             }
             is ConnectionState.Error -> {
-                term("错误: ${st.message}")
-                running = false
-                runOnUiThread { btnStart.text = "开始" }
+                term("错误: ${st.message}（继续监听）")
+                runOnUiThread { btnStart.text = "监听中... (等待设备)" }
             }
             else -> {}
         }
@@ -340,7 +347,7 @@ class MainActivity : AppCompatActivity() {
  mode     ROOT/普通 切换
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.5  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.6  [终端]\n" }
             "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
             "info" -> {
                 val s = soc ?: run { term("未连接"); return }
@@ -385,8 +392,9 @@ class MainActivity : AppCompatActivity() {
         return try {
             val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat '$path'"))
             val data = p.inputStream.readBytes()
+            val finished = p.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) { p.destroy(); term("ROOT 读取超时: $path"); return null }
             val err = p.errorStream.readBytes().toString(Charsets.UTF_8).trim()
-            p.waitFor()
             if (data.isEmpty()) {
                 if (err.isNotEmpty()) term("ROOT 读取失败($path): $err")
                 null
@@ -401,8 +409,7 @@ class MainActivity : AppCompatActivity() {
     private fun withExclusive(block: () -> Unit) {
         val p = manager.activePortOrNull()
         if (p == null) { term("端口未连接"); return }
-        p.beginExclusive()
-        try { block() } finally { p.endExclusive() }
+        try { p.transaction { block() } } catch (e: Exception) { term("命令异常: ${e.message}") }
     }
 
     private fun loadDa(bytes: ByteArray? = null): ByteArray? {
@@ -459,6 +466,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        running = false
+        pollJob?.cancel(); monitorJob?.cancel(); keepAliveJobRef?.cancel()
+        scope.cancel()
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
         manager.disconnect()
     }

@@ -35,13 +35,20 @@ class AndroidUsbPort private constructor(
 
     private var timeoutMs: Long = MtkTimeouts.MAX_TIMEOUT
 
-    /** true 表示正在进行一条完整命令交互，keep-alive 必须让路 */
-    @Volatile
-    var exclusive: Boolean = false
-        private set
+    /** 端口级互斥锁：命令事务持锁，keep-alive 用 tryLock 让路 */
+    private val ioLock = java.util.concurrent.locks.ReentrantLock()
 
-    fun beginExclusive() { exclusive = true }
-    fun endExclusive() { exclusive = false }
+    /** 执行一条完整命令交互（持锁） */
+    fun <T> transaction(block: () -> T): T {
+        ioLock.lock()
+        try { return block() } finally { ioLock.unlock() }
+    }
+
+    /** 尝试执行（拿不到锁就跳过，用于 keep-alive） */
+    fun tryTransaction(block: () -> Boolean): Boolean {
+        if (!ioLock.tryLock()) return false
+        try { return block() } finally { ioLock.unlock() }
+    }
 
     companion object {
         private const val MTK_VID = 0x0E8D
@@ -113,6 +120,16 @@ class AndroidUsbPort private constructor(
     }
 
     override fun write(data: ByteArray) {
+        ioLock.lock()
+        try { writeLocked(data) } finally { ioLock.unlock() }
+    }
+
+    private fun writeLocked(data: ByteArray) {
+        // 零长度包 = ZLP，必须真的发一次空 bulkTransfer
+        if (data.isEmpty()) {
+            connection.bulkTransfer(epOut, ByteArray(0), 0, 0, 30)
+            return
+        }
         var offset = 0
         while (offset < data.size) {
             val remaining = data.size - offset
@@ -126,6 +143,11 @@ class AndroidUsbPort private constructor(
     }
 
     override fun readExact(size: Int): ByteArray {
+        ioLock.lock()
+        try { return readExactLocked(size) } finally { ioLock.unlock() }
+    }
+
+    private fun readExactLocked(size: Int): ByteArray {
         val out = ByteArray(size)
         var offset = 0
         while (offset < size) {
@@ -139,6 +161,11 @@ class AndroidUsbPort private constructor(
     }
 
     override fun readByteOrNull(): Byte? {
+        ioLock.lock()
+        try { return readByteLocked() } finally { ioLock.unlock() }
+    }
+
+    private fun readByteLocked(): Byte? {
         val buf = ByteArray(1)
         // MTK 协议单字节读通常 100ms 够
         val n = connection.bulkTransfer(epIn, buf, 0, 1, timeoutMs.toInt())
@@ -157,6 +184,11 @@ class AndroidUsbPort private constructor(
      * 排空接收缓冲：最多 200ms，避免 Preloader 持续刷 READY 时死循环
      */
     override fun flush() {
+        ioLock.lock()
+        try { flushLocked() } finally { ioLock.unlock() }
+    }
+
+    private fun flushLocked() {
         val deadline = System.currentTimeMillis() + 200
         val old = timeoutMs
         timeoutMs = 20

@@ -231,11 +231,28 @@ class PlProtocol(private val port: MtkPort) {
      */
     fun stayStill(): Boolean {
         return try {
-            port.setTimeout(800)
-            val ok = echoCmd(MtkCommand.StayStill.code)
-            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
-            ok
+            echoCmd(MtkCommand.StayStill.code)
         } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 发送 auth 文件（0xE2：先 echo 命令，再写长度+数据）*/
+    fun sendAuth(authData: ByteArray): Boolean {
+        return try {
+            if (!echoCmd(MtkCommand.SendAuth.code)) { Log.e(TAG, "0xE2 echo 失败"); return false }
+            val len = ByteArray(4)
+            len[0] = ((authData.size ushr 24) and 0xFF).toByte()
+            len[1] = ((authData.size ushr 16) and 0xFF).toByte()
+            len[2] = ((authData.size ushr 8) and 0xFF).toByte()
+            len[3] = (authData.size and 0xFF).toByte()
+            port.write(len)
+            port.write(authData)
+            val st = port.readByteOrNull()
+            Log.i(TAG, "sendAuth 状态: ${st?.toString() ?: "无"}")
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "sendAuth 异常: ${e.message}")
             false
         }
     }

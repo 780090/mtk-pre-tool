@@ -38,6 +38,10 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
 
     /** 连接设备并握手 */
     fun connect(device: UsbDevice): ConnectionState {
+        // 先释放旧连接，避免 fd 泄漏
+        try { port?.close() } catch (_: Exception) {}
+        port = null
+        protocol = null
         val p = AndroidUsbPort.open(usbManager, device)
             ?: return ConnectionState.Error("无法打开端口（检查权限/端点）")
         port = p
@@ -100,24 +104,26 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         progress("DA1=${da1.size} @0x%08X sig=%d".format(r1?.addr ?: 0, r1?.sigLen ?: 0))
 
         val loader = DaLoader(p)
-        // DA1
-        if (!loader.sendDa(da1, r1!!.addr, r1.sigLen)) { progress("DA1 上传失败"); return false }
+        // 整条上传流程持锁，keep-alive 全程让路
+        // DA1（持锁事务）
+        val okSend = p.transaction { loader.sendDa(da1, r1!!.addr, r1.sigLen) }
+        if (!okSend) { progress("DA1 上传失败"); return false }
         progress("DA1 上传完成，跳转中...")
-        if (!loader.jumpDa(r1.addr)) { progress("跳转失败"); return false }
+        if (!p.transaction { loader.jumpDa(r1.addr) }) { progress("跳转失败"); return false }
 
         return when (soc.generation) {
             "V6" -> {
-                if (!loader.bootDaV6()) { progress("V6 DA 启动失败"); return false }
+                if (!p.transaction { loader.bootDaV6() }) { progress("V6 DA 启动失败"); return false }
                 progress("V6 DA 已启动 ✓")
                 true
             }
             else -> {
-                if (!loader.bootDaV5()) { progress("V5 DA1 启动失败"); return false }
+                if (!p.transaction { loader.bootDaV5() }) { progress("V5 DA1 启动失败"); return false }
                 progress("DA1 已启动 ✓")
                 if (da2 != null && r2 != null) {
                     val v5 = V5DaProtocol(p)
                     progress("上传 DA2 (${da2.size} 字节) → 0x%08X".format(r2.addr))
-                    if (!v5.bootTo(r2.addr.toLong() and 0xFFFFFFFFL, da2)) {
+                    if (!p.transaction { v5.bootTo(r2.addr.toLong() and 0xFFFFFFFFL, da2) }) {
                         progress("DA2 上传失败")
                         return false
                     }
