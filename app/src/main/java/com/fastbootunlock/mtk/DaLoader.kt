@@ -98,11 +98,11 @@ class DaLoader(private val port: AndroidUsbPort) {
 
             if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { log("[DA] 0xD7 echo 失败"); return false }
             log("[DA] 0xD7 回显 OK")
-            if (!echo(be32(addr))) { log("[DA] addr echo 失败"); return false }
-            log("[DA] addr 回显 OK")
-            if (!echo(be32(data.size))) { log("[DA] len echo 失败"); return false }
-            if (!echo(be32(sigLen))) { log("[DA] sigLen echo 失败"); return false }
-            log("[DA] 参数回显完毕，等待 8B 回显")
+            // 关键：三个参数必须一次性写完，设备才会开始回显（probe4 实测）
+            port.write(be32(addr))
+            port.write(be32(data.size))
+            port.write(be32(sigLen))
+            log("[DA] 参数已写，等待回显")
 
             // 实测：设备回 8 字节（addr+len），无 siglen 回显
             val back = try { port.readExact(8) } catch (e: Exception) { null }

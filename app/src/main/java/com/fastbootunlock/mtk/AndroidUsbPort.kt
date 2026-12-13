@@ -35,6 +35,16 @@ class AndroidUsbPort private constructor(
 
     @Volatile private var timeoutMs: Long = MtkTimeouts.MAX_TIMEOUT
 
+    // 接收缓冲：避免 1 字节 bulkTransfer 丢掉同包剩余数据
+    private val rxBuf = java.io.ByteArrayOutputStream()
+    private val rxTmp = ByteArray(512)
+
+    private fun fillRx(timeoutMs: Int): Int {
+        val n = connection.bulkTransfer(epIn, rxTmp, 0, rxTmp.size, timeoutMs)
+        if (n > 0) rxBuf.write(rxTmp, 0, n)
+        return n
+    }
+
     /** 端口级互斥锁：命令事务持锁，keep-alive 用 tryLock 让路 */
     private val ioLock = java.util.concurrent.locks.ReentrantLock()
 
@@ -151,15 +161,14 @@ class AndroidUsbPort private constructor(
     }
 
     private fun readExactLocked(size: Int): ByteArray {
-        val out = ByteArray(size)
-        var offset = 0
-        while (offset < size) {
-            val n = connection.bulkTransfer(epIn, out, offset, size - offset, timeoutMs.toInt())
-            if (n <= 0) {
-                throw IOException("bulkTransfer 读失败: n=$n, offset=$offset/$size")
-            }
-            offset += n
+        while (rxBuf.size() < size) {
+            val n = fillRx(timeoutMs.toInt())
+            if (n <= 0) throw IOException("bulkTransfer 读失败: n=$n, 已缓冲=${rxBuf.size()}/$size")
         }
+        val all = rxBuf.toByteArray()
+        val out = all.copyOfRange(0, size)
+        rxBuf.reset()
+        if (all.size > size) rxBuf.write(all, size, all.size - size)
         return out
     }
 
@@ -169,10 +178,14 @@ class AndroidUsbPort private constructor(
     }
 
     private fun readByteLocked(): Byte? {
-        val buf = ByteArray(1)
-        // MTK 协议单字节读通常 100ms 够
-        val n = connection.bulkTransfer(epIn, buf, 0, 1, timeoutMs.toInt())
-        return if (n == 1) buf[0] else null
+        if (rxBuf.size() == 0) {
+            val n = fillRx(timeoutMs.toInt())
+            if (n <= 0) return null
+        }
+        val all = rxBuf.toByteArray()
+        rxBuf.reset()
+        if (all.size > 1) rxBuf.write(all, 1, all.size - 1)
+        return all[0]
     }
 
     override fun writeByte(b: Byte) {
