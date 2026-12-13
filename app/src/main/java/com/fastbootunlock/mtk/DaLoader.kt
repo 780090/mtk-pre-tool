@@ -28,15 +28,14 @@ class DaLoader(private val port: AndroidUsbPort) {
     private fun ByteArray.toHex(max: Int = 16): String =
         take(max).joinToString("") { "%02X".format(it) }
 
-    /** 保存/恢复调用方原本的超时，避免 finally 覆盖成 1000ms */
-    private fun saveTimeout() { savedTimeout = MtkTimeouts.MAX_TIMEOUT }
+    /** 保存当前超时（真实值），结束时恢复 */
+    private fun saveTimeout() { savedTimeout = port.currentTimeout() }
     private fun restoreTimeout() { port.setTimeout(savedTimeout) }
 
     // ---------- 基础 echo ----------
 
     /** 写数据并逐字节读回校验；失败时排空残留，避免流错位 */
     private fun echo(data: ByteArray): Boolean {
-        port.setTimeout(ECHO_TIMEOUT)
         return try {
             port.write(data)
             val back = ByteArray(data.size)
@@ -132,6 +131,7 @@ class DaLoader(private val port: AndroidUsbPort) {
             if (!echo(byteArrayOf(CMD_SEND_DA.toByte()))) { Log.e(TAG, "[P] 0xD7 echo 失败"); return false }
 
             val params = be32(addr) + be32(data.size) + be32(sigLen)
+            port.setTimeout(5000)
             port.write(params)
             val back = ByteArray(12)
             var got = 0

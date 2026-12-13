@@ -176,6 +176,8 @@ class AndroidUsbPort private constructor(
         write(byteArrayOf(b))
     }
 
+    fun currentTimeout(): Long = timeoutMs
+
     override fun setTimeout(ms: Long) {
         timeoutMs = ms
     }

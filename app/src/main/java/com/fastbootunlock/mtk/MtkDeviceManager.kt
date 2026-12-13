@@ -108,7 +108,15 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         // DA1（持锁事务）
         val addr1 = r1!!.addr
         val sig1 = r1!!.sigLen
-        val okSend = p.transaction { loader.sendDa(da1, addr1, sig1) }
+        var okSend = p.transaction { loader.sendDa(da1, addr1, sig1) }
+        if (!okSend) {
+            progress("DA1 首次失败，重新握手后重试")
+            val re = try { protocol?.handshake() ?: false } catch (e: Exception) { false }
+            if (re) {
+                Thread.sleep(300)
+                okSend = p.transaction { loader.sendDa(da1, addr1, sig1) }
+            }
+        }
         if (!okSend) { progress("DA1 上传失败"); return false }
         progress("DA1 上传完成，跳转中...")
         if (!p.transaction { loader.jumpDa(addr1) }) { progress("跳转失败"); return false }
