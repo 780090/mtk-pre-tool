@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v3.7
+ * MTK PreTool v3.8
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -109,7 +109,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v3.7  [终端]\n"
+            text = "MTK PreTool v3.8  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -340,6 +340,7 @@ class MainActivity : AppCompatActivity() {
         when (cmd) {
             "help" -> term("""
 命令:
+ probe    BROM 探测（0xD8 / 0xD7 参数宽度）
  info     芯片/版本信息
  da       解析并显示 DA 容器
  upload   上传 DA1+DA2 并进入 DA 模式
@@ -349,7 +350,7 @@ class MainActivity : AppCompatActivity() {
  mode     ROOT/普通 切换
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.7  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v3.8  [终端]\n" }
             "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
             "info" -> {
                 val s = soc ?: run { term("未连接"); return }
@@ -364,6 +365,7 @@ class MainActivity : AppCompatActivity() {
             "upload" -> scope.launch { withExclusive { doUploadDa() } }
             "ver" -> scope.launch { withExclusive { doVer() } }
             "gpt" -> scope.launch { withExclusive { doGpt() } }
+            "probe" -> scope.launch { withExclusive { doProbe() } }
             else -> term("未知命令: $raw （help 查看）")
         }
     }
@@ -463,6 +465,50 @@ class MainActivity : AppCompatActivity() {
         term("=== 上传 DA ===")
         val ok = manager.uploadDa(data, s) { msg -> term("  $msg") }
         term(if (ok) "DA 模式就绪 ✓" else "DA 上传失败 ✗")
+    }
+
+    /**
+     * BROM 探测：确认命令通道 + SEND_DA 参数宽度
+     * 1) 0xFD 重读芯片（通道自检）
+     * 2) 0xD8 GetTargetConfig
+     * 3) 0xD7 + 4 字节地址 → 等 1.5s 回显
+     * 4) 若没回显，再补 4 字节（共 8 字节）→ 等 1.5s
+     */
+    private fun doProbe() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val pl = manager.protocolOrNull() ?: run { term("协议未建立"); return }
+        term("— 0xFD 自检: 芯片 0x%04X".format(pl.getHwCode() ?: -1))
+        term("— 0xD8 GetTargetConfig: ${pl.getTargetConfig() ?: "无响应"}")
+        term("— 0xD7 探测")
+        port.setTimeout(1500)
+        try {
+            port.write(byteArrayOf(0xD7.toByte()))
+            val e1 = port.readByteOrNull()
+            term("  echo(0xD7) = ${e1?.let { "0x%02X".format(it) } ?: "无"}")
+            if (e1 == null) return
+            // 试 4 字节大端
+            port.write(byteArrayOf(0x00, 0x20, 0x00, 0x00))
+            val g = ArrayList<String>()
+            for (i in 0 until 4) {
+                val b = port.readByteOrNull() ?: break
+                g.add("%02X".format(b))
+            }
+            term("  4字节地址回显: ${if (g.isEmpty()) "无" else g.joinToString("")}")
+            if (g.isEmpty()) {
+                // 再补 4 字节，试 8 字节地址
+                port.write(byteArrayOf(0x00, 0x00, 0x00, 0x00))
+                val g2 = ArrayList<String>()
+                for (i in 0 until 4) {
+                    val b = port.readByteOrNull() ?: break
+                    g2.add("%02X".format(b))
+                }
+                term("  补4字节后回显: ${if (g2.isEmpty()) "无" else g2.joinToString("")}")
+            }
+        } catch (e: Exception) {
+            term("  probe 异常: ${e.message}")
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
     }
 
     private fun doVer() {
