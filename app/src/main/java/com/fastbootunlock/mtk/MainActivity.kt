@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.13
+ * MTK PreTool v6.14
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -65,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private var daBytesCache: ByteArray? = null
     private var daCacheKey: String? = null
     @Volatile private var uploadBusy = false
+    @Volatile private var autoUpload = false    // 默认不自动上传，先让用户选命令
     private val requested = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
     private val connecting = java.util.concurrent.atomic.AtomicBoolean(false)
     private var pollJob: kotlinx.coroutines.Job? = null
@@ -112,7 +113,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.13  [终端]\n"
+            text = "MTK PreTool v6.14  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -325,8 +326,11 @@ class MainActivity : AppCompatActivity() {
                 term("硬件代码: 0x%04X".format(st.hwCode))
                 term("代际: ${st.soc.generation}")
                 term("输入 help 查看命令")
-                // 连上后立刻上传：不发额外命令，避免 BROM 复位
-                term("立刻开始 upload（不再发其它命令）")
+                if (!autoUpload) {
+                    term("已就绪（自动上传已关闭，输入 upload / pre / sec 等命令）")
+                    return
+                }
+                term("自动上传已开启")
                 val t0 = System.currentTimeMillis()
                 scope.launch {
                     try {
@@ -369,6 +373,7 @@ class MainActivity : AppCompatActivity() {
  probe6   0xFD 与 0xD7 写能力对照
  probe8   假 DA 演练（len=0x400，验证数据/校验/状态链路）
  sec      读安全配置（SBC/SLA/DAA）+ SOC_ID
+ auto     切换「连上自动上传」（默认关）
  pre      上传 preloader 并跳转（0x201000）
  info     芯片/版本信息
  da       解析并显示 DA 容器
@@ -380,7 +385,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.13  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.14  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -411,6 +416,7 @@ class MainActivity : AppCompatActivity() {
             "probe6" -> scope.launch { withExclusive { doProbe6() } }
             "probe8" -> scope.launch { withExclusive { doProbe8() } }
             "sec" -> scope.launch { withExclusive { doSec() } }
+            "auto" -> { autoUpload = !autoUpload; term("自动上传: ${if (autoUpload) "开" else "关"}") }
             "pre" -> scope.launch { withExclusive { doSendPreloader() } }
             else -> term("未知命令: $raw （help 查看）")
         }
