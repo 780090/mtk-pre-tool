@@ -658,6 +658,55 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         return total
     }
 
+    /**
+     * 用 0xD7 发 preloader 正文（去掉 0xF0 容器头），再 0xD5 跳转
+     * 依据：agent 从 SPFT 反汇编给出 —— addr=0x201000, len=0x6291C-0xF0, sig=0x100
+     */
+    fun sendPreloaderViaD7(file: ByteArray, addr: Int = 0x00201000): Boolean {
+        port.setTimeout(5000)
+        try {
+            val total = sizeOf(file) ?: return run { log("[PRE16] 长度缺失"); false }
+            val body = file.copyOfRange(0xF0, total)
+            log("[PRE16] 正文 %d 字节（去头 0xF0），目标 0x%08X".format(body.size, addr))
+
+            port.write(byteArrayOf(0xD7.toByte()))
+            if ((port.readByteOrNull()?.toInt() ?: 0) and 0xFF != 0xD7) { log("[PRE16] 0xD7 无回显"); return false }
+            fun be(v: Int) = byteArrayOf(((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(),
+                ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte())
+            port.write(be(addr) + be(body.size) + be(0x100))
+            val echo = port.readSome(8, 2000)
+            log("[PRE16] 参数回显 ${echo.size}B: ${echo.joinToString("") { "%02X".format(it) }}")
+            if (echo.size < 8) { log("[PRE16] 参数回显不足"); return false }
+
+            val st = readU16() ?: run { log("[PRE16] 状态超时"); return false }
+            log("[PRE16] 状态 0x%04X".format(st))
+            if (st >= 0x1000) { log("[PRE16] 被拒 0x%04X".format(st)); return false }
+
+            var off = 0
+            while (off < body.size) {
+                val n = minOf(0x4000, body.size - off)
+                port.write(body, off, n)
+                off += n
+                if (off % 0x2000 < n) port.writeZlp()
+            }
+            port.writeZlp()
+            Thread.sleep(120)
+            val ck = readU16() ?: run { log("[PRE16] 校验超时"); return false }
+            val st2 = readU16() ?: run { log("[PRE16] 末尾状态超时"); return false }
+            log("[PRE16] 校验 0x%04X 状态 0x%04X".format(ck, st2))
+            if (st2 >= 0x1000) return false
+
+            log("[PRE16] 发送 0xD5 跳转")
+            port.write(byteArrayOf(0xD5.toByte()))
+            if ((port.readByteOrNull()?.toInt() ?: 0) and 0xFF != 0xD5) { log("[PRE16] 0xD5 无回显"); return false }
+            port.write(be(addr))
+            val rb = port.readSome(4, 2000)
+            log("[PRE16] 跳转回读 ${rb.size}B: ${rb.joinToString("") { "%02X".format(it) }}")
+            return rb.size == 4
+        } catch (e: Exception) { log("[PRE16] 异常: ${e.message}"); return false }
+        finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)
