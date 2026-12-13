@@ -10,16 +10,13 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-/**
- * MTK PreTool 主界面
- * 自动检测 MTK preloader/BROM → 握手 → 读取芯片信息
- */
 class MainActivity : AppCompatActivity() {
 
     companion object {
@@ -29,7 +26,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var usbManager: UsbManager
     private lateinit var statusText: TextView
-    private var activePort: AndroidUsbPort? = null
+    private lateinit var manager: MtkDeviceManager
     private val scope = CoroutineScope(Dispatchers.IO)
 
     private val permissionReceiver = object : BroadcastReceiver() {
@@ -38,34 +35,27 @@ class MainActivity : AppCompatActivity() {
             val device: UsbDevice? = if (Build.VERSION.SDK_INT >= 33) {
                 intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
             } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
             }
-            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            log("USB 权限: granted=$granted")
-            if (granted && device != null) connectDevice(device)
+            if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) && device != null) {
+                scope.launch { doConnect(device) }
+            } else log("USB 权限被拒绝")
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        statusText = TextView(this).apply {
-            textSize = 14f
-            setPadding(32, 64, 32, 32)
-            text = "MTK PreTool v1.0\n\n等待 MTK 设备连接...\n"
-        }
-        setContentView(statusText)
+        statusText = TextView(this).apply { textSize = 13f; setPadding(40, 80, 40, 40) }
+        setContentView(ScrollView(this).apply { addView(statusText) })
+        statusText.text = "MTK PreTool v1.1\n\n初始化..."
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+        manager = MtkDeviceManager(usbManager)
 
         val filter = IntentFilter(ACTION_USB_PERMISSION)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(permissionReceiver, filter, RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            registerReceiver(permissionReceiver, filter)
-        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(permissionReceiver, filter, RECEIVER_NOT_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(permissionReceiver, filter)
 
-        scope.launch { scanAndConnect() }
+        scope.launch { scan() }
     }
 
     private fun log(msg: String) {
@@ -73,51 +63,42 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread { statusText.append("\n$msg") }
     }
 
-    private fun scanAndConnect() {
-        val devices = usbManager.deviceList.values.filter { it.vendorId == 0x0E8D }
-        log("找到 ${devices.size} 个 MTK 设备")
+    private fun scan() {
+        log("\n== 扫描 MTK 设备 ==")
+        val devices = manager.scan()
+        log("找到 ${devices.size} 个设备")
         devices.forEach { dev ->
-            log("  VID=0x%04X PID=0x%04X".format(dev.vendorId, dev.productId))
-            if (usbManager.hasPermission(dev)) {
-                connectDevice(dev)
-            } else {
-                val pi = PendingIntent.getBroadcast(
-                    this, 0, Intent(ACTION_USB_PERMISSION).setPackage(packageName),
-                    PendingIntent.FLAG_MUTABLE
-                )
+            log("VID=0x%04X PID=0x%04X".format(dev.vendorId, dev.productId))
+            if (usbManager.hasPermission(dev)) scope.launch { doConnect(dev) }
+            else {
+                val pi = PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION).setPackage(packageName), PendingIntent.FLAG_MUTABLE)
                 usbManager.requestPermission(dev, pi)
             }
         }
+        if (devices.isEmpty()) log("未找到设备\n请检查：\n1. USB-OTG 连接\n2. 目标设备是否在 BROM/preloader 模式")
     }
 
-    private fun connectDevice(device: UsbDevice) {
-        scope.launch {
-            val port = AndroidUsbPort.open(usbManager, device) ?: run {
-                log("无法打开端口")
-                return@launch
+    private fun doConnect(device: UsbDevice) {
+        log("\n== 连接设备 ==")
+        when (val state = manager.connect(device)) {
+            is ConnectionState.Connected -> {
+                log("握手成功 ✓")
+                log("芯片: ${state.soc.name}")
+                log("硬件代码: 0x%04X".format(state.hwCode))
+                log("代际: ${state.soc.generation}")
+                val v = manager.readVersion()
+                if (v != null) log("版本: hw=${v.first} sw=${v.second}")
+                log("\nDA 文件: ${manager.daFileName(state.soc)}")
+                log("准备就绪（DA 上传待启用）")
             }
-            activePort = port
-            log("端口打开: ${port.connectionType}")
-
-            val pl = PlProtocol(port)
-            if (!pl.handshake()) {
-                log("握手失败")
-                return@launch
-            }
-            log("握手成功 ✓")
-
-            val hw = pl.getHwCode()
-            log("芯片硬件代码: 0x%04X".format(hw ?: -1))
-            if (hw == 0x6989) log("识别为 MT6989 (天玑9300)")
-
-            val ver = pl.getHwSwVer()
-            log("版本: $ver")
+            is ConnectionState.Error -> log("错误: ${state.message}")
+            else -> log("未知状态")
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         try { unregisterReceiver(permissionReceiver) } catch (_: Exception) {}
-        activePort?.close()
+        manager.disconnect()
     }
 }
