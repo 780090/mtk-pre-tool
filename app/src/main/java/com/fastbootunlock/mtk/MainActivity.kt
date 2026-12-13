@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v4.6
+ * MTK PreTool v4.7
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v4.6  [终端]\n"
+            text = "MTK PreTool v4.7  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -203,7 +203,6 @@ class MainActivity : AppCompatActivity() {
         term("XML: ${if (xmlUri == null) "未选(不启用)" else queryName(xmlUri!!)}")
         term("请让目标机进入 BROM/Preloader 并接上 OTG")
         scanOnce()
-        pollJob?.cancel(); pollJob = startPollLoop()
         monitorJob?.cancel(); monitorJob = startMonitor()
     }
 
@@ -291,6 +290,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestOrConnect(dev: UsbDevice) {
+        if (connected) return
         if (usbManager.hasPermission(dev)) {
             if (connecting.compareAndSet(false, true)) {
                 scope.launch {
@@ -323,6 +323,9 @@ class MainActivity : AppCompatActivity() {
                 term("代际: ${st.soc.generation}")
                 manager.readVersion()?.let { term("版本: hw=${it.first} sw=${it.second}") }
                 term("输入 help 查看命令")
+                // 连上后立即自动上传，避免 BROM 空闲超时（实测 5~7 秒就掉）
+                term("自动开始 upload（避免空闲掉线）")
+                scope.launch { withExclusive { if (ensureChannel()) doUploadDa() } }
             }
             is ConnectionState.Error -> {
                 term("错误: ${st.message}（继续监听）")
@@ -356,7 +359,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.6  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.7  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()

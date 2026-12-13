@@ -38,6 +38,7 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
 
     /** 连接设备并握手 */
     fun connect(device: UsbDevice): ConnectionState {
+        android.util.Log.i("MtkDeviceManager", "connect() deviceId=${device.deviceId} pid=0x%04X".format(device.productId))
         // 先释放旧连接，避免 fd 泄漏
         try { port?.close() } catch (_: Exception) {}
         port = null
