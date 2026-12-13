@@ -143,7 +143,7 @@ class DaLoader(private val port: AndroidUsbPort) {
             }
             return uploadData(data, chk)
         } catch (e: Exception) {
-            log("[DA] sendDa 异常: ${e.message}")
+            log("[DA] sendDa 异常: ${e::class.java.simpleName}: ${e.message}")
             port.resetRx("sendDa 异常")
             return false
         } finally {
@@ -156,20 +156,25 @@ class DaLoader(private val port: AndroidUsbPort) {
         port.setTimeout(1500)
         val pending = port.rxPending()
         if (pending != 0) log("[DA] 警告: 数据阶段前有 $pending 字节残留（可能被当成 checksum）")
+        log("[DA] 数据段开始 ${data.size} 字节")
         var off = 0
+        var nextLog = 64 * 1024
         while (off < data.size) {
             val n = minOf(CHUNK, data.size - off)
             port.write(data, off, n)
             off += n
+            if (off >= nextLog) { log("[DA] 已发 $off/${data.size}"); nextLog += 64 * 1024 }
             if (off < data.size && off % ZLP_EVERY == 0) {
                 val r = port.writeZlp()
                 if (r < 0) log("[DA] ZLP 失败 r=$r")
             }
         }
+        log("[DA] 数据段结束，发末尾 ZLP")
         val rz = port.writeZlp()
         if (rz < 0) log("[DA] 末尾 ZLP 失败 r=$rz")
         try { Thread.sleep(120) } catch (_: InterruptedException) {}
 
+        log("[DA] 等待 checksum/status")
         var gotChk = readU16Be()
         if (gotChk == null) {
             // len 语义若是「正文长度」，设备还在等最后 256 字节签名 → 补发再读
