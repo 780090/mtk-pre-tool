@@ -90,6 +90,20 @@ class MainActivity : AppCompatActivity() {
                 if (v != null) log("版本: hw=${v.first} sw=${v.second}")
                 log("\nDA 文件: ${manager.daFileName(state.soc)}")
                 log("准备就绪（DA 上传待启用）")
+                // M3: 尝试读分区表
+                try {
+                    val v5 = V5DaProtocol(state.port)
+                    val pt = v5.getPacketLength()
+                    log("包长度: write=${pt.first} read=${pt.second}")
+                    val table = v5.getPartitionTable()
+                    if (table != null) {
+                        log("分区表读取成功: ${table.size} 字节")
+                    } else {
+                        log("分区表读取失败")
+                    }
+                } catch (e: Exception) {
+                    log("V5 协议测试失败: ${e.message}")
+                }
                 // M3: DA 上传（暂不自动执行，需要手动触发）
             }
             is ConnectionState.Error -> log("错误: ${state.message}")
