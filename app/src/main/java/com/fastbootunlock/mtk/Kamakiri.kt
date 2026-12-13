@@ -106,7 +106,7 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
             val ech = port.readByteOrNull()
             if (ech == null) { log("[K] 0xDA 无回显（被安全策略挡）"); return null }
             val ev = ech.toInt() and 0xFF
-            if (ev != 0xDA) { log("[K] 0xDA 回显异常 0x%02X".format(ev)); return null }
+            if (ev != 0xDA) log("[K] 0xDA 回显 0x%02X（继续）".format(ev))
             fun echo32(v: Int): Boolean {
                 port.write(be32(v))
                 val r = port.readExact(4)
@@ -140,16 +140,13 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
     }
 
     fun read32(addr: Int): Int? {
-        warmup()
         armDa(addr)
-        probeAfterOverflow()
         val a = if (addr < 0x40) addr else addr - 0x40
         val d = regAccess(a, 4, null, 0) ?: return null
         return le32At(d, 0)
     }
 
     fun writeMem(addr: Int, data: ByteArray): Boolean {
-        warmup()
         armDa(addr)
         val a = if (addr < 0x40) addr else addr - 0x40
         return regAccess(a, data.size, data, 1) != null
