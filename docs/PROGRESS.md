@@ -1,26 +1,36 @@
-# MTKPreTool 开发进度（2026-12-14 02:15）
+# MTKPreTool 进度（2026-12-14 03:15）
 
-## 已验证通过
-- BROM 握手（SEQ 0xA0 0A 50 05）
-- 0xFD 读芯片 / 0xFC 读版本 / 0xD8 目标配置 / 0xE7 SOC_ID
-- SEND_DA(0xD7) 全流程：参数回显 8B、状态 0x0000、352,456 字节数据、checksum 精确匹配（diff=0）
-- 0xF1 preloader：命令存在，长度回显正确（0006291C），首包 512 字节被设备接收并**回显**
-- 终端日志可长按复制
+## 目标
+手机 OTG 刷 MTK 砖机（无 PC）。当前主攻 OPPO A72 (MT6853)，vivo S20 Pro (MT6989) 备用。
 
-## 当前阻塞
-### OPPO A72 (MT6853, BROM 0x0003)
-- 配置位：SBC=开 SLA=关 DAA=开
-- SEND_DA 数据完美但 status=0x7017 (DAA_Security_Error)
-- 官方 MTK 签名 DA 与 mtkclient DA 均被拒 → 需要 OPPO 签名材料或 BROM 漏洞利用
-- 0xF1 preloader 路线：长度回显 OK、首包 512B 被接收并回显；排空回显后读到的校验/状态不符（0x007C / 0x219F），语义未定
+## 已彻底验证
+- BROM 握手 / 0xFD 读芯片 / 0xFC 版本 / 0xD8 安全配置 / 0xE7 SOC_ID
+- **DA 上传：352,456 字节传输完成，checksum 精确匹配 (diff=0)**
+- **preloader 上传（0xD7, 去 0xF0 头）：403,500 字节传输完成，设备返回 checksum 0xDC94 = 本地计算值**
+- 结论：**协议与数据通路完全正确**，卡在设备端安全校验
 
-### vivo S20 Pro (MT6989, Preloader 0x2000)
-- 可进 preloader 模式（PL 模式按 mtkclient 不发 auth）
-- 已内置 DA_BR_MT6989.bin（0x1236，官方签名）
-- 尚未测试
+## OPPO 安全状态（0xD8 = 0x000000E5）
+SBC=开 SLA=关 **DAA=开** SWJTAG=关
 
-## 下一步（按优先级）
-1. vivo PL 模式 upload 全链路验证
-2. OPPO：0xF1 帧语义最后确认（回显 vs 校验顺序）
-3. 若仍失败：移植 kamakiri BROM 漏洞（ctrl_transfer 0x21/0x20 原语 + payload）
-4. 分区工具已在代码里（parts/dump/flash），等 DA 跑通即可用
+## 阻塞点：0x7017 (DAA_Security_Error)
+- DA 上传：数据 OK → 末尾 status 0x7017
+- preloader 上传：数据 OK → 末尾 status 0x7017
+- 换 MTK 官方签名 DA 仍 0x7017 → 设备只认 OPPO 签名材料
+
+## 漏洞利用（kamakiri2）现状
+- GET_LINE_CODING 正常：`80 25 00 00 00 00 08`
+- SET_LINE_CODING 12 字节溢出**被接受**（返回 12）
+- 但 0xDA (BROM_REGISTER_ACCESS) 始终无回显 → 任意读写原语未建立
+- 推测：溢出改写的返回地址不对（`brom_register_access` 元组两个候选 0xEE6C / 0xEF24 未验证）
+
+## 下一步（明天）
+1. `bypass` 换用 0xEE6C 那组地址再试
+2. 若仍失败：用 `raw` + `seq.txt` 快速迭代（免编译）
+3. 备选：vivo PL 模式（不发 auth）跑通全链路，验证 V6 代码
+4. 分区工具代码已就绪（parts/dump/flash），DA 一通即可用
+
+## 代码要点
+- `DaLoader.sendDa`：12 字节参数单包 → 8 字节回显 → u16 状态 → 512B 分块 + ZLP → u16 checksum + u16 status
+- `BromPreloader`：多种 preloader 上传变体（pre/pre2…pre18）
+- `Kamakiri`：linecode + 12B 溢出 + 0xDA 读写
+- 命令 `raw` 读 /sdcard/Download/DSH-Go/seq.txt，可免编译测试新序列
