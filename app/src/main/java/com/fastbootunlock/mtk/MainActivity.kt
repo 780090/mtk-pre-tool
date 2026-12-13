@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.17
+ * MTK PreTool v6.18
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -128,7 +128,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.17  [终端]\n"
+            text = "MTK PreTool v6.18  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -408,7 +408,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.17  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.18  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -769,10 +769,14 @@ class MainActivity : AppCompatActivity() {
         term("发送 %d 字节（首包 0x200 + 剩余）".format(file.size))
 
         withExclusive {
-            if (!bp.sendPreloader(file)) { term("preloader 上传失败"); return@withExclusive }
+            bp.wdtOff()
+            if (!bp.sendPreloader(file)) {
+                term("preloader 上传失败 —— 请拔插重试（不要继续发命令）")
+                return@withExclusive
+            }
             term("跳转 0xD6 ...")
             if (!bp.jump()) { term("跳转被拒/超时"); return@withExclusive }
-            term("已跳转，等设备重枚举（0x22D9:0006 或 0x0E8D:2000）")
+            term("已跳转，等设备重枚举（0x22D9:0006 优先，其次 0x0E8D:2000）")
         }
     }
 
