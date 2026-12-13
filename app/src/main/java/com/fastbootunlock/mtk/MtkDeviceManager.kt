@@ -106,10 +106,12 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         val loader = DaLoader(p)
         // 整条上传流程持锁，keep-alive 全程让路
         // DA1（持锁事务）
-        val okSend = p.transaction { loader.sendDa(da1, r1!!.addr, r1.sigLen) }
+        val addr1 = r1!!.addr
+        val sig1 = r1!!.sigLen
+        val okSend = p.transaction { loader.sendDa(da1, addr1, sig1) }
         if (!okSend) { progress("DA1 上传失败"); return false }
         progress("DA1 上传完成，跳转中...")
-        if (!p.transaction { loader.jumpDa(r1.addr) }) { progress("跳转失败"); return false }
+        if (!p.transaction { loader.jumpDa(addr1) }) { progress("跳转失败"); return false }
 
         return when (soc.generation) {
             "V6" -> {
@@ -120,10 +122,13 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
             else -> {
                 if (!p.transaction { loader.bootDaV5() }) { progress("V5 DA1 启动失败"); return false }
                 progress("DA1 已启动 ✓")
-                if (da2 != null && r2 != null) {
+                val d2 = da2
+                val reg2 = r2
+                if (d2 != null && reg2 != null) {
                     val v5 = V5DaProtocol(p)
-                    progress("上传 DA2 (${da2.size} 字节) → 0x%08X".format(r2.addr))
-                    if (!p.transaction { v5.bootTo(r2.addr.toLong() and 0xFFFFFFFFL, da2) }) {
+                    val addr2 = reg2.addr.toLong() and 0xFFFFFFFFL
+                    progress("上传 DA2 (${d2.size} 字节) → 0x%08X".format(reg2.addr))
+                    if (!p.transaction { v5.bootTo(addr2, d2) }) {
                         progress("DA2 上传失败")
                         return false
                     }
