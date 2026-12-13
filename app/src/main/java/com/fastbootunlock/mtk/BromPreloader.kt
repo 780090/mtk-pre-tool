@@ -275,6 +275,48 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
+    /** E3：长度字段直接给总长，发完全部再结算 */
+    fun sendPreloaderTotalFirst(file: ByteArray): Boolean {
+        port.setTimeout(5000)
+        try {
+            val len = sizeOf(file) ?: return run { log("[PRE6] 长度缺失"); false }
+            if (len <= 0 || len > file.size) { log("[PRE6] 长度异常"); return false }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE6] 0xF1 无回显"); return false }
+            log("[PRE6] 0xF1 OK，总长=0x%X".format(len))
+            port.write(be32(len))
+            var off = 0
+            while (off < len) { val n = minOf(CHUNK2, len - off); port.write(file, off, n); off += n }
+            log("[PRE6] 全部写入，等回显")
+            val echo = port.readSome(4, 2000)
+            log("[PRE6] 回显 ${echo.size}B: ${echo.joinToString("") { "%02X".format(it) }}")
+            val ck = readU16() ?: run { log("[PRE6] 校验超时"); return false }
+            log("[PRE6] 校验 收=0x%04X 算=0x%04X".format(ck, checksum(file, 0, len)))
+            repeat(5) { i ->
+                val s = readU16()
+                log("[PRE6] 状态[$i]=${s?.let { "0x%04X".format(it) } ?: "超时"}")
+                if (s == null || s >= 0x1000) return false
+            }
+            log("[PRE6] 完成 ✓"); return true
+        } catch (e: Exception) { log("[PRE6] 异常: ${e.message}"); return false }
+        finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
+    /** E2：发任意长度值后看回显是否跟随 */
+    fun probeLenEcho(lenValue: Int, sendData: Boolean, data: ByteArray?): Int? {
+        port.setTimeout(5000)
+        try {
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PLEN] 0xF1 无回显"); return null }
+            log("[PLEN] 0xF1 OK，发送长度=0x%X".format(lenValue))
+            port.write(be32(lenValue))
+            if (sendData && data != null) { port.write(data); log("[PLEN] 已写 ${data.size} 字节") }
+            val r = port.readSome(4, 2000)
+            log("[PLEN] 回显 ${r.size}B: ${r.joinToString("") { "%02X".format(it) }}")
+            return if (r.size == 4) ((r[0].toInt() and 0xFF) shl 24) or ((r[1].toInt() and 0xFF) shl 16) or
+                    ((r[2].toInt() and 0xFF) shl 8) or (r[3].toInt() and 0xFF) else -1
+        } catch (e: Exception) { log("[PLEN] 异常: ${e.message}"); return null }
+        finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)
