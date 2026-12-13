@@ -15,6 +15,8 @@ class DaLoader(private val port: AndroidUsbPort) {
     companion object {
         /** UI 日志回调（由 MainActivity 设置） */
         var uiLog: ((String) -> Unit)? = null
+        /** 设备 checksum 只算正文时自动记住 */
+        @Volatile var bodyOnlyChecksum = false
         private fun log(msg: String) {
             Log.i(TAG, msg)
             runCatching { uiLog?.invoke(msg) }
