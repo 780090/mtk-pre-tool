@@ -12,6 +12,7 @@ import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.util.Log
@@ -30,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v6.15
+ * MTK PreTool v6.17
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -47,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnStart: Button
     private lateinit var btnDa: Button
     private lateinit var btnXml: Button
+    private lateinit var btnImg: Button
     private lateinit var btnMode: Button
     private lateinit var manager: MtkDeviceManager
     private val scope = CoroutineScope(
@@ -76,6 +78,19 @@ class MainActivity : AppCompatActivity() {
     private val pickDa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { daUri = uri; daBytesCache = null; refreshButtons(); term("已选择 DA: ${queryName(uri)} (自定义)") }
     }
+    private val pickImg = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                val b = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (b != null) {
+                    selectedImage = b
+                    term("已选镜像: ${b.size} 字节")
+                    runOnUiThread { btnImg.text = "镜像: ${b.size / 1024} KB" }
+                }
+            } catch (e: Exception) { term("读取镜像失败: ${e.message}") }
+        }
+    }
+
     private val pickXml = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { xmlUri = uri; refreshButtons(); term("已选择 XML: ${queryName(uri)}") }
     }
@@ -113,7 +128,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v6.15  [终端]\n"
+            text = "MTK PreTool v6.17  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -128,6 +143,7 @@ class MainActivity : AppCompatActivity() {
         }
         btnDa = Button(this).apply { text = "DA: 默认"; setOnClickListener { pickDa.launch(arrayOf("*/*")) } }
         btnXml = Button(this).apply { text = "XML: 未选"; setOnClickListener { pickXml.launch(arrayOf("*/*")) } }
+        btnImg = Button(this).apply { text = "镜像: 未选"; setOnClickListener { pickImg.launch(arrayOf("*/*")) } }
         btnStart = Button(this).apply {
             text = "开始"
             setOnClickListener { if (!running) startListening() else term("已在运行中") }
@@ -145,6 +161,7 @@ class MainActivity : AppCompatActivity() {
         val fileRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fileRow.addView(btnDa, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         fileRow.addView(btnXml, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        fileRow.addView(btnImg, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -359,8 +376,11 @@ class MainActivity : AppCompatActivity() {
     // ---------- 终端命令 ----------
 
     private fun runCommand(raw: String) {
-        val cmd = raw.trim().lowercase()
+        val full = raw.trim()
+        val toks = full.split(Regex("\\s+"))
+        val cmd = toks[0].lowercase()
         if (cmd.isEmpty()) return
+        lastArg = toks.getOrNull(1)
         term("> $raw")
         when (cmd) {
             "help" -> term("""
@@ -374,7 +394,10 @@ class MainActivity : AppCompatActivity() {
  probe8   假 DA 演练（len=0x400，验证数据/校验/状态链路）
  sec      读安全配置（SBC/SLA/DAA）+ SOC_ID
  auto     切换「连上自动上传」（默认关）
- pre      上传 preloader 并跳转（0x201000）
+ pre      上传 preloader（0xF1）并跳转（0xD6）
+ parts    列出分区（需先进 DA 模式）
+ dump     读分区：dump 名称 或 dump 序号
+ flash    刷分区：flash 名称（选文件后写入）
  info     芯片/版本信息
  da       解析并显示 DA 容器
  upload   上传 DA1+DA2 并进入 DA 模式
@@ -385,7 +408,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.15  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v6.17  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -418,6 +441,9 @@ class MainActivity : AppCompatActivity() {
             "sec" -> scope.launch { withExclusive { doSec() } }
             "auto" -> { autoUpload = !autoUpload; term("自动上传: ${if (autoUpload) "开" else "关"}") }
             "pre" -> scope.launch { withExclusive { doSendPreloader() } }
+            "parts" -> scope.launch { withExclusive { doListParts() } }
+            "dump" -> scope.launch { withExclusive { doDumpPart() } }
+            "flash" -> scope.launch { withExclusive { doFlashPart() } }
             else -> term("未知命令: $raw （help 查看）")
         }
     }
@@ -748,6 +774,57 @@ class MainActivity : AppCompatActivity() {
             if (!bp.jump()) { term("跳转被拒/超时"); return@withExclusive }
             term("已跳转，等设备重枚举（0x22D9:0006 或 0x0E8D:2000）")
         }
+    }
+
+    // ---------- 分区操作（需 DA 模式） ----------
+    private var parts: List<PartInfo> = emptyList()
+    private var lastArg: String? = null
+    private var selectedImage: ByteArray? = null
+
+    private fun doListParts() {
+        val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        val v5 = V5DaProtocol(port)
+        val raw = v5.getPartitionTable()
+        if (raw == null) { term("读分区表失败（需已进入 DA 模式）"); return }
+        parts = PartTable.parse(raw)
+        term("分区表: ${parts.size} 个")
+        parts.take(60).forEach { p ->
+            term("  %2d %-20s %s".format(p.index, p.name, PartTable.humanSize(p.size)))
+        }
+        if (parts.size > 60) term("  ... 共 ${parts.size} 个")
+    }
+
+    private fun findPart(arg: String): PartInfo? =
+        parts.firstOrNull { it.name.equals(arg, true) }
+            ?: arg.toIntOrNull()?.let { i -> parts.firstOrNull { it.index == i } }
+
+    private fun doDumpPart() {
+        val arg = lastArg ?: run { term("用法: dump <分区名|序号>"); return }
+        if (parts.isEmpty()) { term("先运行 parts"); return }
+        val p = findPart(arg) ?: run { term("没找到分区: $arg"); return }
+        val port = manager.activePortOrNull() ?: return
+        term("读取 ${p.name} (${PartTable.humanSize(p.size)}) ...")
+        val data = V5DaProtocol(port).readPartition(p.start, p.size) { done ->
+            if (done % (4L * 1024 * 1024) < 0x10000) term("  已读 ${PartTable.humanSize(done)}")
+        }
+        if (data == null) { term("读取失败"); return }
+        val out = java.io.File(Environment.getExternalStorageDirectory(), "Download/DSH-Go/dump_${p.name}.img")
+        try { out.parentFile?.mkdirs(); out.writeBytes(data); term("已保存: ${out.absolutePath} (${data.size} 字节)") }
+        catch (e: Exception) { term("保存失败: ${e.message}") }
+    }
+
+    private fun doFlashPart() {
+        val arg = lastArg ?: run { term("用法: flash <分区名|序号>（先用「选择镜像」按钮选文件）"); return }
+        if (parts.isEmpty()) { term("先运行 parts"); return }
+        val p = findPart(arg) ?: run { term("没找到分区: $arg"); return }
+        val img = selectedImage ?: run { term("请先点「选择镜像」选一个 .img"); return }
+        if (img.size > p.size) { term("镜像 ${img.size} 字节 > 分区 ${p.size} 字节，拒绝"); return }
+        val port = manager.activePortOrNull() ?: return
+        term("写入 ${p.name} ← ${img.size} 字节 ...")
+        val ok = V5DaProtocol(port).writePartition(p.start, img) { done ->
+            if (done % (4L * 1024 * 1024) < 0x10000) term("  已写 ${PartTable.humanSize(done)}")
+        }
+        term(if (ok) "写入成功 ✓" else "写入失败 ✗")
     }
 
     /** sec：读目标配置与 SOC_ID，判断是否需要授权 */

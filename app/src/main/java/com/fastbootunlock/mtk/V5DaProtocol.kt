@@ -247,6 +247,60 @@ class V5DaProtocol(private val port: MtkPort) {
         null
     }
 
+    /** 读一段闪存（addr/size），返回数据或 null */
+    fun readPartition(addr: Long, size: Long, onProgress: ((Long) -> Unit)? = null): ByteArray? {
+        return try {
+            val params = java.io.ByteArrayOutputStream()
+            fun le32(v: Long) = byteArrayOf((v and 0xFF).toByte(), ((v shr 8) and 0xFF).toByte(),
+                ((v shr 16) and 0xFF).toByte(), ((v shr 24) and 0xFF).toByte())
+            params.write(le32(addr)); params.write(le32(size)); params.write(le32(0L))
+            val hdr = sendDevCtrl(V5Cmd.READ_DATA, params.toByteArray())
+            if (hdr.size < 12) return null
+            val out = java.io.ByteArrayOutputStream()
+            var remaining = size
+            while (remaining > 0) {
+                val head = xread()
+                if (head.size < 12) return null
+                val magic = getLe32(head, 0)
+                if (magic != 0xFEEEEEEF.toInt()) return null
+                val chunkLen = getLe32(head, 8).toLong() and 0xFFFFFFFFL
+                val chunk = xread()
+                out.write(chunk)
+                remaining -= chunkLen
+                onProgress?.invoke(size - remaining)
+            }
+            out.toByteArray()
+        } catch (e: Exception) {
+            Log.e(TAG, "readPartition 失败: ${e.message}"); null
+        }
+    }
+
+    /** 写一段闪存（addr/总长），data 为镜像内容 */
+    fun writePartition(addr: Long, data: ByteArray, onProgress: ((Long) -> Unit)? = null): Boolean {
+        return try {
+            fun le32(v: Long) = byteArrayOf((v and 0xFF).toByte(), ((v shr 8) and 0xFF).toByte(),
+                ((v shr 16) and 0xFF).toByte(), ((v shr 24) and 0xFF).toByte())
+            val params = java.io.ByteArrayOutputStream()
+            params.write(le32(addr)); params.write(le32(data.size.toLong())); params.write(le32(0L))
+            sendDevCtrl(V5Cmd.WRITE_DATA, params.toByteArray())
+            var off = 0
+            while (off < data.size) {
+                val n = minOf(0x10000, data.size - off)
+                val chunk = data.copyOfRange(off, off + n)
+                val pkt = java.io.ByteArrayOutputStream()
+                pkt.write(byteArrayOf(0xEF.toByte(), 0xEE.toByte(), 0xEE.toByte(), 0xFE.toByte()))
+                pkt.write(le32(1L)); pkt.write(le32(n.toLong()))
+                pkt.write(chunk)
+                send(pkt.toByteArray(), DType.FLOW)
+                off += n
+                onProgress?.invoke(off.toLong())
+            }
+            status() <= 0xFF
+        } catch (e: Exception) {
+            Log.e(TAG, "writePartition 失败: ${e.message}"); false
+        }
+    }
+
     /** 读 DA 版本 */
     fun getDaVersion(): String = try {
         val r = sendDevCtrl(V5Cmd.GET_DA_VERSION)
