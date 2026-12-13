@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v4.5
+ * MTK PreTool v4.6
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -68,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private var pollJob: kotlinx.coroutines.Job? = null
     private var monitorJob: kotlinx.coroutines.Job? = null
     private var keepAliveJobRef: kotlinx.coroutines.Job? = null
+    @Volatile private var keepAliveEnabled = false   // 默认关闭（0x80 可能让 BROM 复位）
 
     private val pickDa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { daUri = uri; daBytesCache = null; refreshButtons(); term("已选择 DA: ${queryName(uri)} (自定义)") }
@@ -109,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v4.5  [终端]\n"
+            text = "MTK PreTool v4.6  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -225,7 +226,7 @@ class MainActivity : AppCompatActivity() {
                         }))
                     }
                     devs.forEach { requestOrConnect(it) }
-                    if (keepAliveJobRef == null || keepAliveJobRef?.isActive != true) keepAliveJobRef = startKeepAlive()
+                    if (keepAliveEnabled && (keepAliveJobRef == null || keepAliveJobRef?.isActive != true)) keepAliveJobRef = startKeepAlive()
                 }
                 if (removed.isNotEmpty()) {
                     if (cur.isEmpty()) {
@@ -352,9 +353,16 @@ class MainActivity : AppCompatActivity() {
  gpt      V5: 读分区表
  xml      显示已选 XML 信息
  mode     ROOT/普通 切换
+ ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.5  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v4.6  [终端]\n" }
+            "ka" -> {
+                keepAliveEnabled = !keepAliveEnabled
+                if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
+                else { keepAliveJobRef?.cancel(); keepAliveJobRef = null }
+                term("keep-alive: ${if (keepAliveEnabled) "开" else "关"}")
+            }
             "mode" -> term("当前模式: ${if (useRoot) "ROOT" else "普通"}")
             "info" -> {
                 val s = soc ?: run { term("未连接"); return }
@@ -366,7 +374,9 @@ class MainActivity : AppCompatActivity() {
                 term("XML: ${queryName(u)} (${size} 字节)")
             }
             "da" -> scope.launch { doParseDa(showOnly = true) }
-            "upload" -> scope.launch { withExclusive { doUploadDa() } }
+            "upload" -> scope.launch {
+                withExclusive { if (ensureChannel()) doUploadDa() else term("通道不可用，请拔插重试") }
+            }
             "ver" -> scope.launch { withExclusive { doVer() } }
             "gpt" -> scope.launch { withExclusive { doGpt() } }
             "probe" -> scope.launch { withExclusive { doProbe() } }
@@ -435,6 +445,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 命令期间独占端口，keep-alive 自动让路 */
+    /** 上传前确保通道可用：发 0xFD 校验，失败则重新握手 */
+    private fun ensureChannel(): Boolean {
+        val pl = manager.protocolOrNull() ?: return false
+        val hw = try { pl.getHwCode() } catch (e: Exception) { null }
+        if (hw != null) return true
+        term("通道失效，重新握手...")
+        repeat(2) {
+            try { if (pl.handshake()) { term("重新握手成功"); return true } } catch (e: Exception) {}
+            Thread.sleep(300)
+        }
+        return false
+    }
+
     private fun withExclusive(block: () -> Unit) {
         val p = manager.activePortOrNull()
         if (p == null) { term("端口未连接"); return }
