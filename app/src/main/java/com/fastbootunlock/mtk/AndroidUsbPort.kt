@@ -1,0 +1,161 @@
+// ============================================================
+// AndroidUsbPort.kt — Android USB Host API 实现
+// 用 UsbDeviceConnection 替代 Linux 的 /dev/bus/usb
+// ============================================================
+package com.fastbootunlock.mtk
+
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbEndpoint
+import android.hardware.usb.UsbInterface
+import android.hardware.usb.UsbManager
+import android.util.Log
+import java.io.IOException
+
+private const val TAG = "AndroidUsbPort"
+
+/**
+ * 通过 Android USB Host API 访问 MTK 设备的端口实现
+ *
+ * MTK 设备特征：
+ * - BROM:      VID=0x0E8D PID=0x0003
+ * - Preloader: VID=0x0E8D PID=0x2000
+ * - DA:        VID=0x0E8D PID=0x2001
+ *
+ * USB 接口通常是 interface 0，带一对 bulk 端点（IN/OUT）
+ */
+class AndroidUsbPort private constructor(
+    private val connection: UsbDeviceConnection,
+    private val iface: UsbInterface,
+    private val epIn: UsbEndpoint,
+    private val epOut: UsbEndpoint,
+    override val connectionType: ConnectionType,
+) : MtkPort {
+
+    private var timeoutMs: Long = MtkTimeouts.MAX_TIMEOUT
+
+    companion object {
+        private const val MTK_VID = 0x0E8D
+        private const val PID_BROM = 0x0003
+        private const val PID_PRELOADER = 0x2000
+        private const val PID_DA = 0x2001
+
+        /**
+         * 从 UsbDevice 构造端口
+         * @return 端口实例，或 null（设备不匹配/无权限/无 bulk 端点）
+         */
+        fun open(usbManager: UsbManager, device: UsbDevice): AndroidUsbPort? {
+            if (device.vendorId != MTK_VID) {
+                Log.d(TAG, "非 MTK 设备: VID=0x%04x".format(device.vendorId))
+                return null
+            }
+
+            val connType = when (device.productId) {
+                PID_BROM -> ConnectionType.BROM
+                PID_PRELOADER -> ConnectionType.PRELOADER
+                PID_DA -> ConnectionType.PRELOADER  // DA 阶段按 preloader 处理
+                else -> {
+                    Log.d(TAG, "未知 MTK PID: 0x%04x".format(device.productId))
+                    return null
+                }
+            }
+
+            val connection = usbManager.openDevice(device) ?: run {
+                Log.e(TAG, "openDevice 失败（无权限？）")
+                return null
+            }
+
+            // 找带 bulk 端点对的接口
+            var foundIface: UsbInterface? = null
+            var inEp: UsbEndpoint? = null
+            var outEp: UsbEndpoint? = null
+
+            for (i in 0 until device.interfaceCount) {
+                val itf = device.getInterface(i)
+                var iIn: UsbEndpoint? = null
+                var iOut: UsbEndpoint? = null
+                for (e in 0 until itf.endpointCount) {
+                    val ep = itf.getEndpoint(e)
+                    if (ep.type != UsbConstants.USB_ENDPOINT_XFER_BULK) continue
+                    if (ep.direction == UsbConstants.USB_DIR_IN) iIn = ep
+                    else iOut = ep
+                }
+                if (iIn != null && iOut != null) {
+                    foundIface = itf; inEp = iIn; outEp = iOut
+                    break
+                }
+            }
+
+            if (foundIface == null || inEp == null || outEp == null) {
+                Log.e(TAG, "未找到 bulk 端点对")
+                connection.close()
+                return null
+            }
+
+            if (!connection.claimInterface(foundIface, true)) {
+                Log.e(TAG, "claimInterface 失败")
+                connection.close()
+                return null
+            }
+
+            Log.i(TAG, "端口就绪: $connType, bulkIn=${inEp.address}, bulkOut=${outEp.address}")
+            return AndroidUsbPort(connection, foundIface, inEp, outEp, connType)
+        }
+    }
+
+    override fun write(data: ByteArray) {
+        var offset = 0
+        while (offset < data.size) {
+            val remaining = data.size - offset
+            val chunk = if (remaining > 16384) 16384 else remaining
+            val sent = connection.bulkTransfer(epOut, data, offset, chunk, timeoutMs.toInt())
+            if (sent <= 0) {
+                throw IOException("bulkTransfer 写失败: sent=$sent, offset=$offset/${data.size}")
+            }
+            offset += sent
+        }
+    }
+
+    override fun readExact(size: Int): ByteArray {
+        val out = ByteArray(size)
+        var offset = 0
+        while (offset < size) {
+            val n = connection.bulkTransfer(epIn, out, offset, size - offset, timeoutMs.toInt())
+            if (n <= 0) {
+                throw IOException("bulkTransfer 读失败: n=$n, offset=$offset/$size")
+            }
+            offset += n
+        }
+        return out
+    }
+
+    override fun readByteOrNull(): Byte? {
+        val buf = ByteArray(1)
+        // MTK 协议单字节读通常 100ms 够
+        val n = connection.bulkTransfer(epIn, buf, 0, 1, timeoutMs.toInt())
+        return if (n == 1) buf[0] else null
+    }
+
+    override fun writeByte(b: Byte) {
+        write(byteArrayOf(b))
+    }
+
+    override fun setTimeout(ms: Long) {
+        timeoutMs = ms
+    }
+
+    override fun flush() {
+        // UsbDeviceConnection 没有 flush；读空即可
+        while (readByteOrNull() != null) { /* drain */ }
+    }
+
+    override fun close() {
+        try {
+            connection.releaseInterface(iface)
+        } catch (_: Exception) {}
+        try {
+            connection.close()
+        } catch (_: Exception) {}
+    }
+}
