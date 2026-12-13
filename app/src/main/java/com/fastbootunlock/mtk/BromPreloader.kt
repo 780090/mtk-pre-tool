@@ -156,6 +156,46 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         }
     }
 
+    /** 不等待长度应答，直接发数据（H2 假设） */
+    fun sendPreloaderNoWait(file: ByteArray): Boolean {
+        port.setTimeout(5000)
+        try {
+            val len = sizeOf(file) ?: run { log("[PRE2] 头部长度缺失"); return false }
+            if (len <= FIRST_PACKET || len > file.size) { log("[PRE2] 长度异常"); return false }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE2] 0xF1 无回显"); return false }
+            log("[PRE2] 0xF1 回显 OK，长度=0x%X".format(len))
+
+            port.write(be32(FIRST_PACKET))          // 不读应答
+            val p1 = file.copyOfRange(0, FIRST_PACKET)
+            port.write(p1)
+            val ck1 = readU16() ?: run { log("[PRE2] 首包无校验应答"); return false }
+            val s1 = readU16() ?: run { log("[PRE2] 首包无状态"); return false }
+            log("[PRE2] 首包 校验 收=0x%04X 算=0x%04X 状态=0x%04X".format(ck1, checksum(p1), s1))
+            if (s1 >= 0x1000) return false
+
+            port.write(be32(len))                   // 不读应答
+            var off = FIRST_PACKET
+            while (off < len) {
+                val n = minOf(CHUNK2, len - off)
+                port.write(file, off, n)
+                off += n
+            }
+            val ck2 = readU16() ?: run { log("[PRE2] 次包无校验应答"); return false }
+            log("[PRE2] 次包 校验 收=0x%04X 算=0x%04X".format(ck2, checksum(file, FIRST_PACKET, len)))
+            repeat(5) { i ->
+                val s = readU16()
+                log("[PRE2] 尾状态[$i]=${s?.let { "0x%04X".format(it) } ?: "超时"}")
+                if (s == null || s >= 0x1000) return false
+            }
+            log("[PRE2] preloader 上传完成 ✓")
+            return true
+        } catch (e: Exception) {
+            log("[PRE2] 异常: ${e.message}"); return false
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)
