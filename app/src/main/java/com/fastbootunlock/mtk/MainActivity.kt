@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v5.3
+ * MTK PreTool v5.4
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -68,7 +68,7 @@ class MainActivity : AppCompatActivity() {
     private var pollJob: kotlinx.coroutines.Job? = null
     private var monitorJob: kotlinx.coroutines.Job? = null
     private var keepAliveJobRef: kotlinx.coroutines.Job? = null
-    @Volatile private var keepAliveEnabled = true    // 默认开启（实测 BROM 需要 0x80 保活）
+    @Volatile private var keepAliveEnabled = false   // 实测 0x80 会让 BROM 停止响应
 
     private val pickDa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { daUri = uri; daBytesCache = null; refreshButtons(); term("已选择 DA: ${queryName(uri)} (自定义)") }
@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v5.3  [终端]\n"
+            text = "MTK PreTool v5.4  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -325,9 +325,17 @@ class MainActivity : AppCompatActivity() {
                 val t0 = System.currentTimeMillis()
                 scope.launch {
                     try {
-                        term("等待 5 秒让 BROM 稳定（保活中）...")
-                        kotlinx.coroutines.delay(5000)
-                        withExclusive { doUploadDa() }
+                        term("等待 2 秒后用 0xFD 唤醒通道...")
+                        kotlinx.coroutines.delay(2000)
+                        withExclusive {
+                            val pl = manager.protocolOrNull()
+                            val hw = try { pl?.getHwCode() } catch (e: Exception) { null }
+                            term("唤醒 0xFD: ${hw?.let { "0x%04X".format(it) } ?: "失败"}")
+                            if (hw != null) {
+                                kotlinx.coroutines.delay(200)
+                                doUploadDa()
+                            } else term("通道无法唤醒，请拔插重试")
+                        }
                     }
                     finally { term("upload 流程耗时 ${System.currentTimeMillis() - t0} ms") }
                 }
@@ -366,7 +374,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v5.3  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v5.4  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
