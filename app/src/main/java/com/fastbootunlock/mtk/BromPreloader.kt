@@ -196,6 +196,46 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         }
     }
 
+    /** 先写长度、再写数据，然后才读 4B 回显 + 校验 + 状态（回显滞后型） */
+    fun sendPreloaderEchoAfterData(file: ByteArray): Boolean {
+        port.setTimeout(5000)
+        try {
+            val len = sizeOf(file) ?: return run { log("[PRE3] 头部长度缺失"); false }
+            if (len <= FIRST_PACKET || len > file.size) { log("[PRE3] 长度异常"); return false }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE3] 0xF1 无回显"); return false }
+            log("[PRE3] 0xF1 回显 OK，长度=0x%X".format(len))
+
+            port.write(be32(FIRST_PACKET))
+            val p1 = file.copyOfRange(0, FIRST_PACKET)
+            port.write(p1)
+            log("[PRE3] 长度+首包已写，等回显")
+
+            val echo = port.readSome(4, 1500)
+            log("[PRE3] 回显 ${echo.size}B: ${echo.joinToString("") { "%02X".format(it) }}")
+            val ck1 = readU16() ?: run { log("[PRE3] 首包校验超时"); return false }
+            val s1 = readU16() ?: run { log("[PRE3] 首包状态超时"); return false }
+            log("[PRE3] 首包 校验 收=0x%04X 算=0x%04X 状态=0x%04X".format(ck1, checksum(p1), s1))
+            if (s1 >= 0x1000) return false
+
+            port.write(be32(len))
+            var off = FIRST_PACKET
+            while (off < len) { val n = minOf(CHUNK2, len - off); port.write(file, off, n); off += n }
+            val echo2 = port.readSome(4, 1500)
+            log("[PRE3] 次包回显 ${echo2.size}B: ${echo2.joinToString("") { "%02X".format(it) }}")
+            val ck2 = readU16() ?: run { log("[PRE3] 次包校验超时"); return false }
+            log("[PRE3] 次包 校验 收=0x%04X 算=0x%04X".format(ck2, checksum(file, FIRST_PACKET, len)))
+            repeat(5) { i ->
+                val s = readU16()
+                log("[PRE3] 尾状态[$i]=${s?.let { "0x%04X".format(it) } ?: "超时"}")
+                if (s == null || s >= 0x1000) return false
+            }
+            log("[PRE3] preloader 上传完成 ✓")
+            return true
+        } catch (e: Exception) {
+            log("[PRE3] 异常: ${e.message}"); return false
+        } finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)
