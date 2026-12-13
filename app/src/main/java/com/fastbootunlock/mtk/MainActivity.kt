@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v5.0
+ * MTK PreTool v5.1
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v5.0  [终端]\n"
+            text = "MTK PreTool v5.1  [终端]\n"
         }
         scroll = ScrollView(this).apply { addView(term) }
 
@@ -365,7 +365,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v5.0  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v5.1  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -413,8 +413,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 读文件：SAF URI 优先；ROOT 模式强制走 su；否则读 app 目录 */
+    /** 读文件顺序：SAF 选择 > 内置 assets > app 目录 > root */
     private fun readFile(uri: Uri?, defaultName: String): ByteArray? {
+        // 内置资源优先（打包进 APK，永不缺文件）
+        try {
+            val a = assets.open("fw/$defaultName")
+            val b = a.use { it.readBytes() }
+            if (b.isNotEmpty()) {
+                Log.i(TAG, "使用内置 $defaultName (${b.size} 字节)")
+                return b
+            }
+        } catch (_: Exception) { /* 没有内置就用后面的 */ }
+
         if (uri != null) {
             return try {
                 contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -680,14 +690,20 @@ class MainActivity : AppCompatActivity() {
     /** 上传 preloader 到 0x201000 并跳转（BROM→Preloader 模式） */
     private fun doSendPreloader() {
         val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
-        val f = java.io.File("/sdcard/Download/DSH-Go/preloader_raw_b.img")
-        if (!f.exists()) { term("缺 preloader: ${f.absolutePath}"); return }
-        var data = f.readBytes()
+        var data: ByteArray? = null
+        val plName = if (soc?.hwCode == 0x1236) "preloader_b.img" else "preloader_raw_b.img"
+        term("选用 preloader: $plName")
+        try { data = assets.open("fw/$plName").use { it.readBytes() } } catch (_: Exception) {}
+        if (data == null) {
+            val f = java.io.File("/sdcard/Download/DSH-Go/preloader_raw_b.img")
+            if (f.exists()) data = f.readBytes()
+        }
+        if (data == null) { term("缺 preloader（内置和外部都没有）"); return }
         // 裁掉尾部零
         var end = data.size
         while (end > 0 && data[end - 1] == 0.toByte()) end--
         data = data.copyOf(end)
-        term("preloader: ${data.size} 字节 (原始 ${f.length()})")
+        term("preloader: ${data.size} 字节")
 
         val addr = 0x00201000
         port.setTimeout(5000)
