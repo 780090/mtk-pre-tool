@@ -69,8 +69,11 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
     fun daFileName(soc: SocInfo): String = when (soc.generation) {
         "V5" -> "MTK_DA_V5.bin"
         "V6" -> "MTK_DA_V6.bin"
-        else -> "MTK_DA_V5.bin"  // 老芯片先用 V5
+        else -> "MTK_DA_V5.bin"
     }
+
+    /** 可选：覆盖 DA 文件（测试用，如 DA_BR.bin） */
+    var daOverride: String? = null
 
     /**
      * 上传 DA 并进入 DA 模式（完整流程）
@@ -82,7 +85,7 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
      */
     fun uploadDa(context: Context, soc: SocInfo, progress: (String) -> Unit = {}): Boolean {
         val p = port ?: run { progress("端口未连接"); return false }
-        val daName = daFileName(soc)
+        val daName = daOverride ?: daFileName(soc)
         val daBytes = try {
             context.assets.open("da/$daName").readBytes()
         } catch (e: Exception) {
