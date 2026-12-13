@@ -68,8 +68,12 @@ class DaLoader(private val port: AndroidUsbPort) {
             port.write(data)
             val back = ByteArray(data.size)
             var got = 0
+            var skip = 0
             while (got < data.size) {
                 val b = port.readByteOrNull() ?: break
+                val v = b.toInt() and 0xFF
+                // Preloader/V6 可能回 0xDC（未接受状态字节），跳过并重读
+                if (v == 0xDC && skip < 8) { skip++; log("[DA] 跳过 0xDC（第 $skip 次）"); continue }
                 back[got++] = b
             }
             if (got != data.size) {
@@ -113,10 +117,6 @@ class DaLoader(private val port: AndroidUsbPort) {
     fun sendDa(da: ByteArray, addr: Int, sigLen: Int): Boolean {
         port.setTimeout(5000)
         try {
-            if (port.connectionType == ConnectionType.PRELOADER) {
-                val dropped = port.drainQuiet(300)
-                if (dropped > 0) log("[DA] 排空 Preloader 噪声 $dropped 字节（0xDC 心跳）")
-            }
             port.resetRx("sendDa 入口")
             val (data, chk) = prepareData(da, sigLen)
             log("[DA] SEND_DA addr=0x%08X len=%d sig=%d".format(addr, data.size, sigLen))

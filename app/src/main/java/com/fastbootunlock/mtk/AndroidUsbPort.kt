@@ -110,6 +110,22 @@ class AndroidUsbPort private constructor(
     /** 端口级互斥锁：命令事务持锁，keep-alive 用 tryLock 让路 */
     private val ioLock = java.util.concurrent.locks.ReentrantLock()
 
+    /**
+     * CDC-ACM 初始化：设 921600 8N1 + 拉 RTS/DTR。
+     * mtkclient 在握手前必做（Port.py:147-155）；不设的话 PL 模式只读命令能过、写命令被拒。
+     */
+    fun cdcInit(interfaceId: Int = 0): Boolean {
+        return try {
+            val lc = byteArrayOf(0x00, 0x10, 0x0E, 0x00, 0x00, 0x00, 0x08) // 921600 8N1
+            val n1 = connection.controlTransfer(0x21, 0x20, 0, interfaceId, lc, 0, lc.size, 1000)
+            val n2 = connection.controlTransfer(0x21, 0x22, 0x0003, interfaceId, null, 0, 0, 1000)
+            Log.i(TAG, "CDC 初始化: SET_LINE_CODING=$n1 SET_CONTROL_LINE_STATE=$n2")
+            n1 >= 0
+        } catch (e: Exception) {
+            Log.w(TAG, "cdcInit 失败: ${e.message}"); false
+        }
+    }
+
     /** 读到静默为止（丢弃内容），返回丢弃字节数。Preloader 模式会周期性吐 0xDC，必须先排空 */
     fun drainQuiet(quietMs: Long = 300, maxBytes: Int = 4096): Int {
         ioLock.lock()

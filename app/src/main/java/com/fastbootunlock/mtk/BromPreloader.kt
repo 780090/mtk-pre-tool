@@ -92,6 +92,7 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
 
     /** 关看门狗（可选，SPFT 在发 preloader 前做） */
     fun wdtOff(): Boolean {
+        if (port.connectionType != ConnectionType.BROM) { log("[PRE] PL 模式跳过 0xD4（BROM 专属）"); return false }
         if (!echo1(CMD_WDT.toByte())) { log("[PRE] 0xD4 无回显，跳过关狗"); return false }
         if (!echo4(0x10007000)) return false
         if (!echo4(1)) return false

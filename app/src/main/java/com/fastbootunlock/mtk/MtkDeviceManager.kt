@@ -61,6 +61,9 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
             p.close(); port = null
             return ConnectionState.Error("读取芯片 ID 失败")
         }
+        // CDC-ACM 线路状态：Preloader/V6 设备必须先设 921600 8N1 + RTS，否则写类命令被拒
+        runCatching { p.cdcInit(0) }
+        Thread.sleep(50)
         val soc = SocTable.lookup(hw)
         Log.i(TAG, "芯片: ${soc.name} (0x%04X)".format(hw))
 

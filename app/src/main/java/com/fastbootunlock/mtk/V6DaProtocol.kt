@@ -172,12 +172,11 @@ class V6DaProtocol(private val port: MtkPort) {
     fun setRuntimeParameter(logLevel: String = "INFO", logChannel: String = "UART",
                             systemOs: String = "LINUX", version: String = "1.1",
                             battery: String = "AUTO-DETECT", initDram: Boolean = true): Boolean =
-        sendCommand(buildDa("SET-RUNTIME-PARAMETER",
-            "<checksum_level>NONE</checksum_level>" +
-            "<da_log_level>$logLevel</da_log_level>" +
-            "<log_channel>$logChannel</log_channel>" +
-            "<battery_exist>$battery</battery_exist>" +
-            "<system_os>$systemOs</system_os>"))
+        sendCommand("$V6_XML_DECL<da><version>1.0</version><command>CMD:SET-RUNTIME-PARAMETER</command>" +
+            "<arg><checksum_level>NONE</checksum_level><da_log_level>$logLevel</da_log_level>" +
+            "<log_channel>$logChannel</log_channel><battery_exist>$battery</battery_exist>" +
+            "<system_os>$systemOs</system_os></arg>" +
+            "<adv><initialize_dram>${if (initDram) "YES" else "NO"}</initialize_dram></adv></da>")
 
     fun setHostInfo(info: String = "Android-OTG"): Boolean =
         sendCommand(buildDa("SET-HOST-INFO", "<info>$info</info>"))
@@ -300,8 +299,10 @@ class V6DaProtocol(private val port: MtkPort) {
             val r = getResponse(5000) ?: return@repeat
             val c = fieldCommand(r)
             if (c == "CMD:DOWNLOAD-FILE") {
-                Regex("packet_length[^0-9]*([0-9]+)").find(r)?.groupValues?.get(1)?.toIntOrNull()
-                    ?.let { v -> if (v > 0) pktLen = v }
+                Regex("packet_length[^0-9A-Fa-fx]*0x([0-9A-Fa-f]+)").find(r)
+                    ?.groupValues?.get(1)?.toIntOrNull(16)?.let { v -> if (v > 0) pktLen = v }
+                    ?: Regex("packet_length[^0-9]*([0-9]+)").find(r)
+                        ?.groupValues?.get(1)?.toIntOrNull()?.let { v -> if (v > 0) pktLen = v }
                 ack(); got = true
                 Log.i(TAG, "DOWNLOAD-FILE 请求，包长 $pktLen")
             }
@@ -356,11 +357,6 @@ class V6DaProtocol(private val port: MtkPort) {
         Log.i(TAG, "DA2 加载完成 ✓")
         return true
     }
-
-    fun bootTo(atAddr: Long, jmpAddr: Long, hostOffset: Long, length: Long): Boolean =
-        sendCommand(buildDa("BOOT-TO",
-            "<at_address>0x%X</at_address><jmp_address>0x%X</jmp_address>".format(atAddr, jmpAddr) +
-            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
 
     fun canHigherUsbSpeed(hostOffset: Long = 0x8000000, length: Long = 0x40): Boolean =
         sendCommand(buildDa("CAN-HIGHER-USB-SPEED",
