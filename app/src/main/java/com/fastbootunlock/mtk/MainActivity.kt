@@ -47,7 +47,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         statusText = TextView(this).apply { textSize = 13f; setPadding(40, 80, 40, 40) }
         setContentView(ScrollView(this).apply { addView(statusText) })
-        statusText.text = "MTK PreTool v2.5\n\n初始化..."
+        statusText.text = "MTK PreTool v2.6\n\n初始化..."
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         manager = MtkDeviceManager(usbManager)
 

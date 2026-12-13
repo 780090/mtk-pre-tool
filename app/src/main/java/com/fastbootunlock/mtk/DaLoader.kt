@@ -26,16 +26,41 @@ class DaLoader(private val port: MtkPort) {
         const val CMD_JUMP_DA = 0xD5
         const val STATUS_SLA_REQUIRED = 0x1D0D
         const val CHUNK = 0x2000
+        const val ECHO_TIMEOUT = 3000L
     }
 
     // ---------- 基础 echo ----------
 
-    /** 写数据并读回等长校验 */
+    /**
+     * 写数据并读回等长校验（逐字节，带日志）
+     * 失败时打印实际收到的字节，便于定位
+     */
     private fun echo(data: ByteArray): Boolean {
-        port.write(data)
-        val back = port.readExact(data.size)
-        return back.contentEquals(data)
+        port.setTimeout(ECHO_TIMEOUT)
+        try {
+            port.write(data)
+            val back = ByteArray(data.size)
+            var got = 0
+            while (got < data.size) {
+                val b = port.readByteOrNull() ?: break
+                back[got++] = b
+            }
+            if (got != data.size) {
+                Log.e(TAG, "echo 只收到 $got/${data.size} 字节: ${back.copyOf(got).toHex()}")
+                return false
+            }
+            val ok = back.contentEquals(data)
+            if (!ok) Log.e(TAG, "echo 不匹配: 发 ${data.toHex()} 收 ${back.toHex()}")
+            return ok
+        } catch (e: Exception) {
+            Log.e(TAG, "echo 异常: ${e.message}")
+            return false
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
     }
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02X".format(it) }
 
     /** echo 一个 u32（大端） */
     private fun echoU32(v: Int): Boolean {
@@ -88,6 +113,7 @@ class DaLoader(private val port: MtkPort) {
      * @param sigLen 签名长度（region.sigLen）
      */
     fun sendDa(da1: ByteArray, addr: Int, sigLen: Int): Boolean {
+        port.setTimeout(5000)
         val (data, chk) = prepareData(da1, sigLen)
         Log.i(TAG, "SendDa: addr=0x%08X size=%d sig=%d".format(addr, data.size, sigLen))
 
