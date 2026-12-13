@@ -317,6 +317,39 @@ class BromPreloader(private val port: AndroidUsbPort, private val littleEndian: 
         finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
     }
 
+    /** 回显先行：0xF1 → 写长度 → 读回显 → 发全部数据 → 校验+5状态 */
+    fun sendPreloaderEchoFirst(file: ByteArray): Boolean {
+        port.setTimeout(5000)
+        try {
+            val len = sizeOf(file) ?: return run { log("[PRE7] 长度缺失"); false }
+            if (len <= 0 || len > file.size) { log("[PRE7] 长度异常"); return false }
+            if (!echo1(CMD_SEND_PRELOADER.toByte())) { log("[PRE7] 0xF1 无回显"); return false }
+            log("[PRE7] 0xF1 OK，总长=0x%X".format(len))
+
+            port.write(be32(len))
+            val echo = port.readSome(4, 3000)
+            log("[PRE7] 回显 ${echo.size}B: ${echo.joinToString("") { "%02X".format(it) }}")
+            if (echo.size != 4) { log("[PRE7] 回显不足，设备可能在等数据"); }
+
+            var off = 0
+            while (off < len) {
+                val n = minOf(CHUNK2, len - off)
+                port.write(file, off, n)
+                off += n
+            }
+            log("[PRE7] 数据写完 0x%X 字节，等校验".format(len))
+            val ck = readU16() ?: run { log("[PRE7] 校验超时"); return false }
+            log("[PRE7] 校验 收=0x%04X 算=0x%04X".format(ck, checksum(file, 0, len)))
+            repeat(5) { i ->
+                val s = readU16()
+                log("[PRE7] 状态[$i]=${s?.let { "0x%04X".format(it) } ?: "超时"}")
+                if (s == null || s >= 0x1000) return false
+            }
+            log("[PRE7] 完成 ✓"); return true
+        } catch (e: Exception) { log("[PRE7] 异常: ${e.message}"); return false }
+        finally { port.setTimeout(MtkTimeouts.MAX_TIMEOUT) }
+    }
+
     /** 0xD6：读 2×u16，只判第二个 */
     fun jump(): Boolean {
         port.setTimeout(5000)
