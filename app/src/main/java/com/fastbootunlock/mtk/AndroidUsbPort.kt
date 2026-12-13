@@ -110,6 +110,19 @@ class AndroidUsbPort private constructor(
     /** 端口级互斥锁：命令事务持锁，keep-alive 用 tryLock 让路 */
     private val ioLock = java.util.concurrent.locks.ReentrantLock()
 
+    /** 清除端点 STALL（kamakiri 触发 GET_DESCRIPTOR 后必须清，否则后续 bulk 全 -1） */
+    fun clearHalt(epAddress: Int) {
+        try {
+            // bmRequestType=0x02(端点) Request=1(CLEAR_FEATURE) Value=0(ENDPOINT_HALT)
+            connection.controlTransfer(0x02, 0x01, 0, epAddress, null, 0, 0, 1000)
+            Log.i("AndroidUsbPort", "clearHalt ep=0x%02X".format(epAddress))
+        } catch (e: Exception) { Log.w("AndroidUsbPort", "clearHalt 失败: ${e.message}") }
+    }
+
+    /** 端点地址（给 clearHalt 用） */
+    fun outEndpointAddress(): Int = epOut.address
+    fun inEndpointAddress(): Int = epIn.address
+
     /** 暴露底层连接给漏洞利用代码（kamakiri 需要控制传输） */
     fun rawConnection(): UsbDeviceConnection = connection
 

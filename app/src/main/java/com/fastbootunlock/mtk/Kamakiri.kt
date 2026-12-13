@@ -64,8 +64,10 @@ class Kamakiri(private val conn: UsbDeviceConnection, private val port: AndroidU
             val a = le32(addr)
             System.arraycopy(a, 0, buf, 8, 4)
             conn.controlTransfer(0x21, 0x20, 0, 0, buf, 0, 12, 2000)
-            // GET_DESCRIPTOR 会 STALL，这是触发点，忽略返回值
+            // GET_DESCRIPTOR 会 STALL —— 这是触发点，之后必须清 STALL，否则后续 bulk 全 -1
             conn.controlTransfer(0x80, 0x06, 0x02FF, 0, ByteArray(9), 0, 9, 2000)
+            port.clearHalt(port.outEndpointAddress())
+            port.clearHalt(port.inEndpointAddress())
             true
         } catch (e: Exception) { log("kamakiri2 异常: ${e.message}"); false }
     }
