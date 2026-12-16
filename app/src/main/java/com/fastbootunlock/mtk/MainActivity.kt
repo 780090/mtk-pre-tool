@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.4
+ * MTK PreTool v10.5
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private var daUri: Uri? = null
     private var xmlUri: Uri? = null
     private var authUri: Uri? = null
+    @Volatile private var antumbraActive = false
     @Volatile private var running = false
     @Volatile private var connected = false
     private var soc: SocInfo? = null
@@ -135,7 +136,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.4  [终端]\n"
+            text = "MTK PreTool v10.5  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -325,6 +326,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestOrConnect(dev: UsbDevice) {
         if (connected) return
+        if (antumbraActive) return            // antumbra 运行中，别抢设备
         if (uploadBusy || connecting.get()) return   // 上传中绝不重连
         if (usbManager.hasPermission(dev)) {
             if (connecting.compareAndSet(false, true)) {
@@ -452,7 +454,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.4  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.5  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -1066,6 +1068,10 @@ class MainActivity : AppCompatActivity() {
         // Android app 的 HOME 是 /（只读）→ EROFS。必须把 HOME/XDG_CONFIG_HOME 指到可写目录
         val dir = bin.parentFile.absolutePath
         val cmd = "cd \"$dir\" && HOME=\"$dir\" XDG_CONFIG_HOME=\"$dir/.config\" \"${bin.absolutePath}\" $args"
+        // antumbra 用 libusb 独占设备：先断开 App 的 USB 连接，暂停自动重连
+        try { manager.disconnect() } catch (_: Exception) {}
+        connected = false
+        antumbraActive = true
         term("> su -c $cmd")
         scope.launch {
             try {
@@ -1084,6 +1090,7 @@ class MainActivity : AppCompatActivity() {
                 val code = p.waitFor()
                 term("antumbra 退出码: $code")
             } catch (e: Exception) { term("执行失败: ${e.message}") }
+            finally { antumbraActive = false }
         }
     }
 
