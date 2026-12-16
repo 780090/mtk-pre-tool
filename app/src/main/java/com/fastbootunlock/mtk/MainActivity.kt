@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.6
+ * MTK PreTool v10.7
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var xmlUri: Uri? = null
     private var authUri: Uri? = null
     @Volatile private var antumbraActive = false
+    @Volatile private var antumbraProc: Process? = null
     @Volatile private var running = false
     @Volatile private var connected = false
     private var soc: SocInfo? = null
@@ -87,7 +88,9 @@ class MainActivity : AppCompatActivity() {
                 val b = contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 if (b != null) {
                     selectedImage = b
-                    pendingImagePath = uri.path
+                    val imgFile = java.io.File(filesDir, "selected_image.img")
+                    imgFile.writeBytes(b)
+                    pendingImagePath = imgFile.absolutePath
                     term("已选镜像: ${b.size} 字节")
                     runOnUiThread { btnImg.text = "镜像: ${b.size / 1024} KB" }
                 }
@@ -111,7 +114,7 @@ class MainActivity : AppCompatActivity() {
                         intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
                     else @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    if (granted && dev != null) scope.launch { doConnect(dev) } else term("USB 权限被拒绝")
+                    if (granted && dev != null) requestOrConnect(dev) else term("USB 权限被拒绝")
                 }
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                     val dev: UsbDevice? = if (Build.VERSION.SDK_INT >= 33)
@@ -136,7 +139,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.6  [终端]\n"
+            text = "MTK PreTool v10.7  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -348,6 +351,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun doConnect(device: UsbDevice) {
         if (connected) return
+        if (antumbraActive) return
         term("\n=== 连接设备 ===")
         when (val st = manager.connect(device)) {
             is ConnectionState.Connected -> {
@@ -454,7 +458,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.6  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.7  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -1049,32 +1053,71 @@ class MainActivity : AppCompatActivity() {
     /** 解压内置 antumbra 且返回路径 */
     private fun ensureAntumbra(): java.io.File? {
         val f = java.io.File(filesDir, "antumbra")
-        if (f.exists() && f.length() > 1_000_000) return f
+        val verFile = java.io.File(filesDir, "antumbra.version")
+        val curVer = try {
+            packageManager.getPackageInfo(packageName, 0).versionCode.toString()
+        } catch (_: Exception) { "" }
+        val savedVer = try { if (verFile.exists()) verFile.readText().trim() else "" } catch (_: Exception) { "" }
+        if (f.exists() && f.length() > 1_000_000 && curVer.isNotEmpty() && savedVer == curVer) return f
         return try {
             assets.open("fw/antumbra").use { input ->
                 f.outputStream().use { out -> input.copyTo(out) }
             }
             f.setExecutable(true)
+            try { verFile.writeText(curVer) } catch (_: Exception) {}
             term("已解压 antumbra: ${f.length()} 字节")
             f
         } catch (e: Exception) { term("解压 antumbra 失败: ${e.message}"); null }
+    }
+
+    /** 按 shell 规则切参数（支持单/双引号和反斜杠） */
+    private fun splitArgs(s: String): List<String> {
+        val out = ArrayList<String>()
+        val cur = StringBuilder()
+        var quote = '\u0000'
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (quote != '\u0000') {
+                when {
+                    c == quote -> quote = '\u0000'
+                    c == '\\' && quote == '"' && i + 1 < s.length -> { i++; cur.append(s[i]) }
+                    else -> cur.append(c)
+                }
+            } else when {
+                c == '\'' || c == '"' -> quote = c
+                c.isWhitespace() -> { if (cur.isNotEmpty()) { out.add(cur.toString()); cur.clear() } }
+                c == '\\' && i + 1 < s.length -> { i++; cur.append(s[i]) }
+                else -> cur.append(c)
+            }
+            i++
+        }
+        if (cur.isNotEmpty()) out.add(cur.toString())
+        return out
     }
 
     /** 用 su 执行 antumbra 并把输出实时打到终端 */
     private fun runAntumbra(args: String) {
         val bin = ensureAntumbra() ?: return
         if (!useRoot) { term("需要 ROOT 模式（antumbra 要访问 /dev/bus/usb）"); return }
+        // 单飞：同一时间只允许一个 antumbra
+        synchronized(this) {
+            if (antumbraActive) { term("antumbra 正在运行，等它结束再试"); return }
+            antumbraActive = true
+        }
+        // 停 keep-alive、断开 App 自己的 USB 连接（顺序：先置 flag 再断开）
+        keepAliveJobRef?.cancel(); keepAliveJobRef = null
+        try { manager.disconnect() } catch (_: Exception) {}
+        connected = false
         // antumbra 启动时会 Config::load() → Config::save() → create_dir_all(dirs::config_dir()/antumbra)
         // Android app 的 HOME 是 /（只读）→ EROFS。必须把 HOME/XDG_CONFIG_HOME 指到可写目录
         val dir = bin.parentFile.absolutePath
         // 清掉上一次 antumbra 的持久化状态（.antumbra_state → flash_mode=1 会让下次跳过
         // init/exploit，直接当 DA 模式用，分区表读不出来）
         java.io.File(dir).listFiles()?.forEach { if (it.name.startsWith(".antumbra_state")) it.delete() }
-        val cmd = "cd \"$dir\" && HOME=\"$dir\" TMPDIR=\"$dir\" XDG_CONFIG_HOME=\"$dir/.config\" \"${bin.absolutePath}\" $args"
-        // antumbra 用 libusb 独占设备：先断开 App 的 USB 连接，暂停自动重连
-        try { manager.disconnect() } catch (_: Exception) {}
-        connected = false
-        antumbraActive = true
+        // 参数逐个 shell 引号，避免空格/分号把 sh 命令拆错
+        val quoted = splitArgs(args).joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
+        val cmd = "cd \"$dir\" && HOME=\"$dir\" TMPDIR=\"$dir\" XDG_CONFIG_HOME=\"$dir/.config\" \"${bin.absolutePath}\" $quoted"
         term("> su -c $cmd")
         scope.launch {
             try {
@@ -1083,6 +1126,7 @@ class MainActivity : AppCompatActivity() {
                 val p = ProcessBuilder("su", "-c", cmd)
                     .directory(bin.parentFile)
                     .redirectErrorStream(true).start()
+                antumbraProc = p
                 p.inputStream.bufferedReader().use { r ->
                     var line: String?
                     while (r.readLine().also { line = it } != null) {
@@ -1093,7 +1137,7 @@ class MainActivity : AppCompatActivity() {
                 val code = p.waitFor()
                 term("antumbra 退出码: $code")
             } catch (e: Exception) { term("执行失败: ${e.message}") }
-            finally { antumbraActive = false }
+            finally { antumbraProc = null; antumbraActive = false }
         }
     }
 
@@ -1452,6 +1496,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         running = false
         pollJob?.cancel(); monitorJob?.cancel(); keepAliveJobRef?.cancel()
+        try { antumbraProc?.destroy() } catch (_: Exception) {}
         scope.cancel()
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
         manager.disconnect()
