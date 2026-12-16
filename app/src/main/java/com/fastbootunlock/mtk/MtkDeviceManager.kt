@@ -19,6 +19,22 @@ sealed class ConnectionState {
     data class Error(val message: String) : ConnectionState()
 }
 
+/** V6/Preloader 的 USB CDC 串口参数（可在终端用 cdc 命令调整） */
+object UsbCdcConfig {
+    @Volatile var baud: Int = 921600
+    @Volatile var dataBits: Int = 8
+    @Volatile var stopBits: Int = 1      // 1 / 1.5(15) / 2
+    @Volatile var parity: Int = 0        // 0 无 1 奇 2 偶 3 mark 4 space
+    @Volatile var dtr: Boolean = true
+    @Volatile var rts: Boolean = true
+
+    fun apply(p: AndroidUsbPort, interfaceId: Int = 0): Boolean =
+        p.cdcInit(interfaceId, baud, dataBits, stopBits, parity, dtr, rts)
+
+    override fun toString(): String =
+        "baud=$baud data=$dataBits stop=$stopBits parity=$parity dtr=$dtr rts=$rts"
+}
+
 /**
  * MTK 设备管理器
  * 用法:
@@ -48,6 +64,9 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
         port = p
         Log.i(TAG, "端口打开: ${p.connectionType}")
 
+        // 握手前也下发一次 CDC 线路设置（mtkclient: Port.py run_handshake 开头就做）
+        runCatching { UsbCdcConfig.apply(p) }
+        Thread.sleep(20)
         val pl = PlProtocol(p)
         if (!pl.handshake()) {
             p.close()
@@ -61,8 +80,8 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
             p.close(); port = null
             return ConnectionState.Error("读取芯片 ID 失败")
         }
-        // CDC-ACM 线路状态：Preloader/V6 设备必须先设 921600 8N1 + RTS，否则写类命令被拒
-        runCatching { p.cdcInit(0) }
+        // CDC-ACM 线路状态：Preloader/V6 设备必须先设线路参数 + RTS，否则写类命令被拒
+        runCatching { UsbCdcConfig.apply(p) }
         Thread.sleep(50)
         val soc = SocTable.lookup(hw)
         Log.i(TAG, "芯片: ${soc.name} (0x%04X)".format(hw))

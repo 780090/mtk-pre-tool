@@ -111,15 +111,32 @@ class AndroidUsbPort private constructor(
     private val ioLock = java.util.concurrent.locks.ReentrantLock()
 
     /**
-     * CDC-ACM 初始化：设 921600 8N1 + 拉 RTS/DTR。
-     * mtkclient 在握手前必做（Port.py:147-155）；不设的话 PL 模式只读命令能过、写命令被拒。
+     * CDC-ACM 初始化：SET_LINE_CODING(波特率/数据位/停止位/校验) + SET_CONTROL_LINE_STATE(DTR/RTS)。
+     * mtkclient 在握手前必做（Port.py:147-155）；不设的话 PL/V6 模式只读命令能过、写命令被拒。
+     *
+     * @param stopBits 1 / 1.5(传 15) / 2
+     * @param parity   0 无 1 奇 2 偶 3 mark 4 space
      */
-    fun cdcInit(interfaceId: Int = 0): Boolean {
+    fun cdcInit(interfaceId: Int = 0,
+                baud: Int = 921600,
+                dataBits: Int = 8,
+                stopBits: Int = 1,
+                parity: Int = 0,
+                dtr: Boolean = true,
+                rts: Boolean = true): Boolean {
         return try {
-            val lc = byteArrayOf(0x00, 0x10, 0x0E, 0x00, 0x00, 0x00, 0x08) // 921600 8N1
+            val lc = ByteArray(7)
+            lc[0] = (baud and 0xFF).toByte()
+            lc[1] = ((baud ushr 8) and 0xFF).toByte()
+            lc[2] = ((baud ushr 16) and 0xFF).toByte()
+            lc[3] = ((baud ushr 24) and 0xFF).toByte()
+            lc[4] = when (stopBits) { 2 -> 2; 15 -> 1; else -> 0 }
+            lc[5] = parity.toByte()
+            lc[6] = dataBits.toByte()
             val n1 = connection.controlTransfer(0x21, 0x20, 0, interfaceId, lc, 0, lc.size, 1000)
-            val n2 = connection.controlTransfer(0x21, 0x22, 0x0003, interfaceId, null, 0, 0, 1000)
-            Log.i(TAG, "CDC 初始化: SET_LINE_CODING=$n1 SET_CONTROL_LINE_STATE=$n2")
+            val bits = (if (dtr) 1 else 0) or (if (rts) 2 else 0)
+            val n2 = connection.controlTransfer(0x21, 0x22, bits, interfaceId, null, 0, 0, 1000)
+            Log.i(TAG, "CDC 初始化: baud=$baud data=$dataBits stop=$stopBits parity=$parity dtr=$dtr rts=$rts → SET_LINE_CODING=$n1 SET_CONTROL_LINE_STATE=$n2")
             n1 >= 0
         } catch (e: Exception) {
             Log.w(TAG, "cdcInit 失败: ${e.message}"); false

@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.7
+ * MTK PreTool v10.8
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -139,7 +139,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.7  [终端]\n"
+            text = "MTK PreTool v10.8  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -450,6 +450,7 @@ class MainActivity : AppCompatActivity() {
  info     芯片/版本信息
  da       解析并显示 DA 容器
  auth     选择 auth_sv6.auth 授权文件（BROM DAA，0xE2 发送）
+ cdc [baud dataBits stopBits parity dtr rts]  查看/设置 V6·PL 的 USB 串口参数（停止位 1/2/15=1.5；校验 0无1奇2偶3mark4space；dtr/rts 1或0）
  upload   上传 DA1+DA2 并进入 DA 模式
  ver      V5: 读 DA 版本
  gpt      V5: 读分区表
@@ -458,7 +459,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.7  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.8  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -477,6 +478,7 @@ class MainActivity : AppCompatActivity() {
             }
             "da" -> scope.launch { doParseDa(showOnly = true) }
             "auth" -> { if (authUri == null) pickAuth.launch(arrayOf("*/*")) else term("auth 已选: ${queryName(authUri!!)}（输入 noauth 清除）") }
+            "cdc" -> scope.launch { doCdcCommand(toks) }
             "noauth" -> { authUri = null; term("已清除 auth 选择") }
             "upload" -> scope.launch {
                 withExclusive {
@@ -679,6 +681,30 @@ class MainActivity : AppCompatActivity() {
         }
         val ok = manager.uploadDa(data, s, auth) { msg -> term("  $msg") }
         term(if (ok) "DA 模式就绪 ✓" else "DA 上传失败 ✗")
+    }
+
+    /** cdc [baud dataBits stopBits parity dtr rts]：查看/修改 V6·PL 的 USB 串口参数并立即下发 */
+    private fun doCdcCommand(toks: List<String>) {
+        val a = toks.drop(1)
+        if (a.isNotEmpty()) {
+            a.getOrNull(0)?.toIntOrNull()?.let { if (it > 0) UsbCdcConfig.baud = it }
+            a.getOrNull(1)?.toIntOrNull()?.let { UsbCdcConfig.dataBits = it.coerceIn(5, 8) }
+            a.getOrNull(2)?.toIntOrNull()?.let { UsbCdcConfig.stopBits = if (it == 15) 15 else it.coerceIn(1, 2) }
+            a.getOrNull(3)?.toIntOrNull()?.let { UsbCdcConfig.parity = it.coerceIn(0, 4) }
+            a.getOrNull(4)?.let { s -> UsbCdcConfig.dtr = s == "1" || s.equals("on", true) }
+            a.getOrNull(5)?.let { s -> UsbCdcConfig.rts = s == "1" || s.equals("on", true) }
+        }
+        term("CDC 参数: $UsbCdcConfig")
+        val p = manager.activePortOrNull()
+        if (p == null) { term("端口未连接，参数将在下次连接时生效"); return }
+        val ok = withExclusiveResult { UsbCdcConfig.apply(p) }
+        term(if (ok) "CDC 设置已下发 ✓" else "CDC 设置下发失败 ✗")
+    }
+
+    /** 拿端口锁跑一段有返回值的操作（失败返回 false） */
+    private fun withExclusiveResult(block: () -> Boolean): Boolean {
+        val p = manager.activePortOrNull() ?: return false
+        return try { p.transaction { block() } } catch (e: Exception) { term("命令异常: ${e.message}"); false }
     }
 
     /**
@@ -1055,7 +1081,8 @@ class MainActivity : AppCompatActivity() {
         val f = java.io.File(filesDir, "antumbra")
         val verFile = java.io.File(filesDir, "antumbra.version")
         val curVer = try {
-            packageManager.getPackageInfo(packageName, 0).versionCode.toString()
+            // versionCode 恒为 1（build.gradle 没改），用 lastUpdateTime 当版本标记
+            packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
         } catch (_: Exception) { "" }
         val savedVer = try { if (verFile.exists()) verFile.readText().trim() else "" } catch (_: Exception) { "" }
         if (f.exists() && f.length() > 1_000_000 && curVer.isNotEmpty() && savedVer == curVer) return f
