@@ -44,6 +44,9 @@ sealed class HandshakeResult {
  */
 class PlProtocol(private val port: MtkPort) {
 
+    /** 最近一次 sendAuth 的失败原因（成功时为空串） */
+    @Volatile var authError: String = ""
+
     companion object {
         // 握手魔数序列（对应 Rust SEQ）
         private val SEQ = byteArrayOf(0xA0.toByte(), 0x0A, 0x50, 0x05)
@@ -267,8 +270,12 @@ class PlProtocol(private val port: MtkPort) {
      *   → 写数据（512 字节/包）→ ZLP → 等 35ms → u16BE crc → u16BE 状态（≤0xFF 成功）
      */
     fun sendAuth(authData: ByteArray): Boolean {
+        authError = ""
         return try {
-            if (!echoCmd(MtkCommand.SendAuth.code)) { Log.e(TAG, "0xE2 echo 失败"); return false }
+            if (!echoCmd(MtkCommand.SendAuth.code)) {
+                authError = "echo 0xE2 无响应/被拒"
+                Log.e(TAG, "0xE2 echo 失败"); return false
+            }
             val len = authData.size
             port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
             port.write(byteArrayOf(
@@ -277,10 +284,14 @@ class PlProtocol(private val port: MtkPort) {
             val rl = port.readExact(4)
             val rlen = ((rl[0].toInt() and 0xFF) shl 24) or ((rl[1].toInt() and 0xFF) shl 16) or
                        ((rl[2].toInt() and 0xFF) shl 8) or (rl[3].toInt() and 0xFF)
-            if (rlen != len) { Log.e(TAG, "sendAuth 长度不符: 期望 $len 回读 $rlen"); return false }
+            if (rlen != len) {
+                authError = "长度回读不符: 期望 $len 实收 $rlen"
+                Log.e(TAG, "sendAuth 长度不符: 期望 $len 回读 $rlen"); return false
+            }
             val s1 = port.readExact(2)
             val st1 = ((s1[0].toInt() and 0xFF) shl 8) or (s1[1].toInt() and 0xFF)
             if (st1 > 0xFF) {
+                authError = "阶段1 状态 0x%04X%s".format(st1, if (st1 == 0x1D0C) "（无需授权）" else "")
                 Log.e(TAG, "sendAuth 状态 0x%04X%s".format(st1, if (st1 == 0x1D0C) "（无需授权）" else ""))
                 return false
             }
@@ -296,9 +307,11 @@ class PlProtocol(private val port: MtkPort) {
             val s2 = port.readExact(2)
             val st2 = ((s2[0].toInt() and 0xFF) shl 8) or (s2[1].toInt() and 0xFF)
             val ok = st2 <= 0xFF
+            if (!ok) authError = "阶段2 状态 0x%04X".format(st2)
             Log.i(TAG, "sendAuth 状态 0x%04X%s".format(st2, if (ok) " ✓" else ""))
             ok
         } catch (e: Exception) {
+            authError = "异常: ${e.message}"
             Log.e(TAG, "sendAuth 异常: ${e.message}")
             false
         }

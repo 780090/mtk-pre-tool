@@ -121,8 +121,9 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
             // BROM 且 DAA 开启：先 0xE2 发 auth（在 SEND_DA 之前，对照 mtkclient）
             if (authBytes != null && p.connectionType == ConnectionType.BROM) {
                 progress("发送 auth（0xE2）${authBytes.size} 字节...")
-                val okAuth = PlProtocol(p).sendAuth(authBytes)
-                progress(if (okAuth) "auth 已接受 ✓" else "auth 未接受（继续尝试 DA）")
+                val authProto = PlProtocol(p)
+                val okAuth = authProto.sendAuth(authBytes)
+                progress(if (okAuth) "auth 已接受 ✓" else "auth 未接受: ${authProto.authError}（继续尝试 DA）")
             }
             if (!loader.sendDa(da1, addr1, sig1)) { progress("DA1 上传失败"); return@transaction false }
             progress("DA1 已上传，跳转中...")
