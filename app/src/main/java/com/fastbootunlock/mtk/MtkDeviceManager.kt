@@ -93,7 +93,7 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
      * 3. V5: 读 0xC0 → SYNC → SETUP_ENV → SETUP_HW_INIT → bootTo(DA2)
      *    V6: 等 CMD:START → 初始化序列
      */
-    fun uploadDa(daBytes: ByteArray, soc: SocInfo, progress: (String) -> Unit = {}): Boolean {
+    fun uploadDa(daBytes: ByteArray, soc: SocInfo, authBytes: ByteArray? = null, progress: (String) -> Unit = {}): Boolean {
         val p = port ?: run { progress("端口未连接"); return false }
         progress("DA 容器: ${daBytes.size} 字节")
 
@@ -118,6 +118,12 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
 
         // 整条流程一个事务：SEND_DA → JUMP_DA → DA 启动握手（中间不留缝）
         val ok = p.transaction {
+            // BROM 且 DAA 开启：先 0xE2 发 auth（在 SEND_DA 之前，对照 mtkclient）
+            if (authBytes != null && p.connectionType == ConnectionType.BROM) {
+                progress("发送 auth（0xE2）${authBytes.size} 字节...")
+                val okAuth = PlProtocol(p).sendAuth(authBytes)
+                progress(if (okAuth) "auth 已接受 ✓" else "auth 未接受（继续尝试 DA）")
+            }
             if (!loader.sendDa(da1, addr1, sig1)) { progress("DA1 上传失败"); return@transaction false }
             progress("DA1 已上传，跳转中...")
             Thread.sleep(100)

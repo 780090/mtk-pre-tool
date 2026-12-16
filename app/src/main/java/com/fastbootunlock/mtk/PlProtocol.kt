@@ -261,20 +261,43 @@ class PlProtocol(private val port: MtkPort) {
         }
     }
 
-    /** 发送 auth 文件（0xE2：先 echo 命令，再写长度+数据）*/
+    /**
+     * 发送 auth 文件（0xE2 SEND_AUTH）—— 对照 mtkclient mtk_preloader.send_auth()
+     *   echo 0xE2 → u32BE len → u32BE 回读长度（须等于 len）→ u16BE 状态（≤0xFF 继续）
+     *   → 写数据（512 字节/包）→ ZLP → 等 35ms → u16BE crc → u16BE 状态（≤0xFF 成功）
+     */
     fun sendAuth(authData: ByteArray): Boolean {
         return try {
             if (!echoCmd(MtkCommand.SendAuth.code)) { Log.e(TAG, "0xE2 echo 失败"); return false }
-            val len = ByteArray(4)
-            len[0] = ((authData.size ushr 24) and 0xFF).toByte()
-            len[1] = ((authData.size ushr 16) and 0xFF).toByte()
-            len[2] = ((authData.size ushr 8) and 0xFF).toByte()
-            len[3] = (authData.size and 0xFF).toByte()
-            port.write(len)
-            port.write(authData)
-            val st = port.readByteOrNull()
-            Log.i(TAG, "sendAuth 状态: ${st?.toString() ?: "无"}")
-            true
+            val len = authData.size
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+            port.write(byteArrayOf(
+                (len ushr 24).toByte(), (len ushr 16).toByte(),
+                (len ushr 8).toByte(), len.toByte()))
+            val rl = port.readExact(4)
+            val rlen = ((rl[0].toInt() and 0xFF) shl 24) or ((rl[1].toInt() and 0xFF) shl 16) or
+                       ((rl[2].toInt() and 0xFF) shl 8) or (rl[3].toInt() and 0xFF)
+            if (rlen != len) { Log.e(TAG, "sendAuth 长度不符: 期望 $len 回读 $rlen"); return false }
+            val s1 = port.readExact(2)
+            val st1 = ((s1[0].toInt() and 0xFF) shl 8) or (s1[1].toInt() and 0xFF)
+            if (st1 > 0xFF) {
+                Log.e(TAG, "sendAuth 状态 0x%04X%s".format(st1, if (st1 == 0x1D0C) "（无需授权）" else ""))
+                return false
+            }
+            var off = 0
+            while (off < len) {
+                val n = minOf(512, len - off)
+                port.write(authData.copyOfRange(off, off + n))
+                off += n
+            }
+            (port as? AndroidUsbPort)?.writeZlp()
+            Thread.sleep(35)
+            port.readExact(2)                                   // crc
+            val s2 = port.readExact(2)
+            val st2 = ((s2[0].toInt() and 0xFF) shl 8) or (s2[1].toInt() and 0xFF)
+            val ok = st2 <= 0xFF
+            Log.i(TAG, "sendAuth 状态 0x%04X%s".format(st2, if (ok) " ✓" else ""))
+            ok
         } catch (e: Exception) {
             Log.e(TAG, "sendAuth 异常: ${e.message}")
             false

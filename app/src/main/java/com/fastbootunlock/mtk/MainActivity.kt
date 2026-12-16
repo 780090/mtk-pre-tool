@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.0
+ * MTK PreTool v10.1
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private var useRoot = false
     private var daUri: Uri? = null
     private var xmlUri: Uri? = null
+    private var authUri: Uri? = null
     @Volatile private var running = false
     @Volatile private var connected = false
     private var soc: SocInfo? = null
@@ -97,6 +98,10 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) { xmlUri = uri; refreshButtons(); term("已选择 XML: ${queryName(uri)}") }
     }
 
+    private val pickAuth = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { authUri = uri; term("已选择 auth: ${queryName(uri)}") }
+    }
+
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -130,7 +135,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.0  [终端]\n"
+            text = "MTK PreTool v10.1  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -438,6 +443,7 @@ class MainActivity : AppCompatActivity() {
  flash    刷分区：flash 名称（选文件后写入）
  info     芯片/版本信息
  da       解析并显示 DA 容器
+ auth     选择 auth_sv6.auth 授权文件（BROM DAA，0xE2 发送）
  upload   上传 DA1+DA2 并进入 DA 模式
  ver      V5: 读 DA 版本
  gpt      V5: 读分区表
@@ -446,7 +452,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.0  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.1  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -464,6 +470,8 @@ class MainActivity : AppCompatActivity() {
                 term("XML: ${queryName(u)} (${size} 字节)")
             }
             "da" -> scope.launch { doParseDa(showOnly = true) }
+            "auth" -> { if (authUri == null) pickAuth.launch(arrayOf("*/*")) else term("auth 已选: ${queryName(authUri!!)}（输入 noauth 清除）") }
+            "noauth" -> { authUri = null; term("已清除 auth 选择") }
             "upload" -> scope.launch {
                 withExclusive {
                     if (!ensureChannel()) { term("通道不可用，请拔插重试"); return@withExclusive }
@@ -659,7 +667,11 @@ class MainActivity : AppCompatActivity() {
         val data = preloaded ?: loadDa() ?: return
         val s = soc ?: run { term("未连接"); return }
         term("=== 上传 DA ===")
-        val ok = manager.uploadDa(data, s) { msg -> term("  $msg") }
+        val auth = authUri?.let { uri ->
+            term("读取 auth: ${queryName(uri)}")
+            readFile(uri, "")
+        }
+        val ok = manager.uploadDa(data, s, auth) { msg -> term("  $msg") }
         term(if (ok) "DA 模式就绪 ✓" else "DA 上传失败 ✗")
     }
 
