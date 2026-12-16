@@ -21,18 +21,22 @@ sealed class ConnectionState {
 
 /** V6/Preloader 的 USB CDC 串口参数（可在终端用 cdc 命令调整） */
 object UsbCdcConfig {
-    @Volatile var baud: Int = 921600
-    @Volatile var dataBits: Int = 8
-    @Volatile var stopBits: Int = 1      // 1 / 1.5(15) / 2
-    @Volatile var parity: Int = 0        // 0 无 1 奇 2 偶 3 mark 4 space
-    @Volatile var dtr: Boolean = true
-    @Volatile var rts: Boolean = true
+    data class Cfg(
+        val baud: Int = 921600,
+        val dataBits: Int = 8,
+        val stopBits: Int = 1,   // 1 / 1.5(15) / 2
+        val parity: Int = 0,     // 0 无 1 奇 2 偶 3 mark 4 space
+        val dtr: Boolean = true,
+        val rts: Boolean = true,
+    )
+
+    /** 不可变快照，一次性替换，避免多字段并发读到混合值 */
+    @Volatile var cfg: Cfg = Cfg()
 
     fun apply(p: AndroidUsbPort, interfaceId: Int = 0): Boolean =
-        p.cdcInit(interfaceId, baud, dataBits, stopBits, parity, dtr, rts)
+        p.cdcInit(interfaceId, cfg.baud, cfg.dataBits, cfg.stopBits, cfg.parity, cfg.dtr, cfg.rts)
 
-    override fun toString(): String =
-        "baud=$baud data=$dataBits stop=$stopBits parity=$parity dtr=$dtr rts=$rts"
+    override fun toString(): String = cfg.toString()
 }
 
 /**

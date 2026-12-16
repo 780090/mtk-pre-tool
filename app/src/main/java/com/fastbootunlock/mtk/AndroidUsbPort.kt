@@ -124,7 +124,8 @@ class AndroidUsbPort private constructor(
                 parity: Int = 0,
                 dtr: Boolean = true,
                 rts: Boolean = true): Boolean {
-        return try {
+        ioLock.lock()                       // 与 bulk 命令互斥（可重入：transaction 内也可调）
+        try {
             val lc = ByteArray(7)
             lc[0] = (baud and 0xFF).toByte()
             lc[1] = ((baud ushr 8) and 0xFF).toByte()
@@ -137,10 +138,10 @@ class AndroidUsbPort private constructor(
             val bits = (if (dtr) 1 else 0) or (if (rts) 2 else 0)
             val n2 = connection.controlTransfer(0x21, 0x22, bits, interfaceId, null, 0, 0, 1000)
             Log.i(TAG, "CDC 初始化: baud=$baud data=$dataBits stop=$stopBits parity=$parity dtr=$dtr rts=$rts → SET_LINE_CODING=$n1 SET_CONTROL_LINE_STATE=$n2")
-            n1 >= 0
+            return n1 == lc.size && n2 >= 0
         } catch (e: Exception) {
-            Log.w(TAG, "cdcInit 失败: ${e.message}"); false
-        }
+            Log.w(TAG, "cdcInit 失败: ${e.message}"); return false
+        } finally { ioLock.unlock() }
     }
 
     /** 读到静默为止（丢弃内容），返回丢弃字节数。Preloader 模式会周期性吐 0xDC，必须先排空 */

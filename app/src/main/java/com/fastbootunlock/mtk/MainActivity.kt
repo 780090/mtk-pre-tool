@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.8
+ * MTK PreTool v10.9
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -139,7 +139,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.8  [终端]\n"
+            text = "MTK PreTool v10.9  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -450,7 +450,7 @@ class MainActivity : AppCompatActivity() {
  info     芯片/版本信息
  da       解析并显示 DA 容器
  auth     选择 auth_sv6.auth 授权文件（BROM DAA，0xE2 发送）
- cdc [baud dataBits stopBits parity dtr rts]  查看/设置 V6·PL 的 USB 串口参数（停止位 1/2/15=1.5；校验 0无1奇2偶3mark4space；dtr/rts 1或0）
+ cdc [baud dataBits stopBits parity dtr rts]  查看/设置 USB 串口参数（dataBits 5-8；停止位 1/2/15=1.5；校验 0无1奇2偶3mark4space；dtr/rts 1/0/on/off）
  upload   上传 DA1+DA2 并进入 DA 模式
  ver      V5: 读 DA 版本
  gpt      V5: 读分区表
@@ -459,7 +459,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.8  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.9  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -686,24 +686,54 @@ class MainActivity : AppCompatActivity() {
     /** cdc [baud dataBits stopBits parity dtr rts]：查看/修改 V6·PL 的 USB 串口参数并立即下发 */
     private fun doCdcCommand(toks: List<String>) {
         val a = toks.drop(1)
+        val old = UsbCdcConfig.cfg
         if (a.isNotEmpty()) {
-            a.getOrNull(0)?.toIntOrNull()?.let { if (it > 0) UsbCdcConfig.baud = it }
-            a.getOrNull(1)?.toIntOrNull()?.let { UsbCdcConfig.dataBits = it.coerceIn(5, 8) }
-            a.getOrNull(2)?.toIntOrNull()?.let { UsbCdcConfig.stopBits = if (it == 15) 15 else it.coerceIn(1, 2) }
-            a.getOrNull(3)?.toIntOrNull()?.let { UsbCdcConfig.parity = it.coerceIn(0, 4) }
-            a.getOrNull(4)?.let { s -> UsbCdcConfig.dtr = s == "1" || s.equals("on", true) }
-            a.getOrNull(5)?.let { s -> UsbCdcConfig.rts = s == "1" || s.equals("on", true) }
+            var baud = old.baud; var data = old.dataBits
+            var stop = old.stopBits; var par = old.parity
+            var dtr = old.dtr; var rts = old.rts
+            fun bad(msg: String) { term("参数错误: $msg") }
+            a.getOrNull(0)?.let { v ->
+                val n = v.toIntOrNull() ?: return bad("baud 必须是整数: $v")
+                if (n <= 0) return bad("baud 必须 > 0")
+                baud = n
+            }
+            a.getOrNull(1)?.let { v ->
+                val n = v.toIntOrNull() ?: return bad("dataBits 必须是整数: $v")
+                if (n !in 5..8) return bad("dataBits 只支持 5-8")
+                data = n
+            }
+            a.getOrNull(2)?.let { v ->
+                val n = v.toIntOrNull() ?: return bad("stopBits 必须是整数: $v")
+                if (n != 1 && n != 2 && n != 15) return bad("stopBits 只支持 1 / 2 / 15(=1.5)")
+                stop = n
+            }
+            a.getOrNull(3)?.let { v ->
+                val n = v.toIntOrNull() ?: return bad("parity 必须是整数: $v")
+                if (n !in 0..4) return bad("parity 只支持 0-4")
+                par = n
+            }
+            a.getOrNull(4)?.let { v ->
+                val b = when (v.lowercase()) { "1", "on", "true" -> true; "0", "off", "false" -> false; else -> null }
+                if (b == null) return bad("dtr 只支持 1/0/on/off/true/false: $v")
+                dtr = b
+            }
+            a.getOrNull(5)?.let { v ->
+                val b = when (v.lowercase()) { "1", "on", "true" -> true; "0", "off", "false" -> false; else -> null }
+                if (b == null) return bad("rts 只支持 1/0/on/off/true/false: $v")
+                rts = b
+            }
+            UsbCdcConfig.cfg = UsbCdcConfig.Cfg(baud, data, stop, par, dtr, rts)
         }
         term("CDC 参数: $UsbCdcConfig")
         val p = manager.activePortOrNull()
         if (p == null) { term("端口未连接，参数将在下次连接时生效"); return }
-        val ok = withExclusiveResult { UsbCdcConfig.apply(p) }
+        val ok = withExclusiveResult(p) { UsbCdcConfig.apply(p) }
         term(if (ok) "CDC 设置已下发 ✓" else "CDC 设置下发失败 ✗")
     }
 
-    /** 拿端口锁跑一段有返回值的操作（失败返回 false） */
-    private fun withExclusiveResult(block: () -> Boolean): Boolean {
-        val p = manager.activePortOrNull() ?: return false
+    /** 拿指定端口的锁跑一段有返回值的操作（失败返回 false） */
+    private fun withExclusiveResult(p: AndroidUsbPort, block: () -> Boolean): Boolean {
+        if (p !== manager.activePortOrNull()) { term("端口已变化，请重试"); return false }
         return try { p.transaction { block() } } catch (e: Exception) { term("命令异常: ${e.message}"); false }
     }
 
