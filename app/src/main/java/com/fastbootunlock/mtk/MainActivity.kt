@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.2
+ * MTK PreTool v10.3
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -135,7 +135,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.2  [终端]\n"
+            text = "MTK PreTool v10.3  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -452,7 +452,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.2  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.3  [终端]\n" }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
                 if (keepAliveEnabled) keepAliveJobRef = startKeepAlive()
@@ -1066,7 +1066,11 @@ class MainActivity : AppCompatActivity() {
         term("> su -c $cmd")
         scope.launch {
             try {
-                val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+                // antumbra 会在当前目录创建 antumbra.log；app 进程默认 cwd 是 /（只读）
+                // → 必须把工作目录设到可写目录
+                val p = ProcessBuilder("su", "-c", cmd)
+                    .directory(bin.parentFile)
+                    .redirectErrorStream(true).start()
                 p.inputStream.bufferedReader().use { r ->
                     var line: String?
                     while (r.readLine().also { line = it } != null) {
