@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.13
+ * MTK PreTool v10.14
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -63,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var xmlUri: Uri? = null
     private var authUri: Uri? = null
     @Volatile private var antumbraActive = false
+    @Volatile private var tombActive = false
     @Volatile private var antumbraProc: Process? = null
     @Volatile private var holdAutoConnect = false   // 暂停自动连接（让 antumbra 先握手）
     @Volatile private var pendingAutoAnt: String? = null   // antw: 下次设备接入时自动跑的 antumbra 参数
@@ -146,7 +147,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.13  [终端]\n"
+            text = "MTK PreTool v10.14  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -460,7 +461,7 @@ class MainActivity : AppCompatActivity() {
  auth     选择 auth_sv6.auth 授权文件（BROM DAA，0xE2 发送）
  hold     暂停/恢复自动连接（让 antumbra 先握手；vivo Preloader 用）
  antw <args> 武装：下次设备接入时自动执行 antumbra <args>（抢 Preloader 窗口用）
- tomb     看 /data/tombstones 最近的崩溃栈：tomb / tomb 2 / tomb list
+ tomb     看 /data/tombstones 崩溃栈：tomb（最新） / tomb 2（第2新） / tomb list
  cdc [baud dataBits stopBits parity dtr rts]  查看/设置 USB 串口参数（dataBits 5-8；停止位 1/2/15=1.5；校验 0无1奇2偶3mark4space；dtr/rts 1/0/on/off）
  upload   上传 DA1+DA2 并进入 DA 模式
  ver      V5: 读 DA 版本
@@ -470,7 +471,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.13  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.14  [终端]\n" }
             "antw" -> {
                 val a = full.removePrefix("antw").trim()
                 if (a.isEmpty()) term("用法: antw <antumbra 参数…>  例: antw -d /sdcard/…/DA.bin -p /sdcard/…/pre.bin pgpt")
@@ -1455,24 +1456,33 @@ class MainActivity : AppCompatActivity() {
     /** 看本机 /data/tombstones 里的 native 崩溃栈（需 root） */
     private fun doTomb(args: List<String>) {
         if (!useRoot) { term("需要 ROOT 模式"); return }
-        val a = args.getOrNull(1)
+        if (tombActive) { term("tomb 正在跑，等它结束"); return }
+        val a = args.getOrNull(1)?.lowercase()
         val script: String
-        if (a == "list") {
-            script = "ls -lt /data/tombstones 2>&1 | head -n 30"
+        if (a == "list" || a == "ls") {
+            script = "ls -lt /data/tombstones 2>&1 | grep -v '\\.pb$' | head -n 30"
         } else {
-            val n = (a?.toIntOrNull() ?: 1).coerceIn(1, 200)
-            script = "f=\$(ls -t /data/tombstones/tombstone* 2>/dev/null | sed -n '" + n + "p'); " +
-                "if [ -z \"\$f\" ]; then echo '没有找到 tombstone（/data/tombstones）'; ls -l /data/tombstones 2>&1 | head -n 20; exit 0; fi; " +
+            val n = if (a == null) 1 else (a.toIntOrNull() ?: 0)
+            if (n < 1 || n > 200) { term("用法: tomb [序号 1-200] / tomb list"); return }
+            script = "f=\$(ls -t /data/tombstones/tombstone* 2>/dev/null | grep -v '\\.pb$' | sed -n '" + n + "p'); " +
+                "if [ -z \"\$f\" ]; then echo '没有找到 tombstone（/data/tombstones，已过滤 .pb）'; ls -l /data/tombstones 2>&1 | head -n 20; exit 0; fi; " +
                 "echo \"== \$f ==\"; ls -l \"\$f\"; echo '----- 前 200 行 -----'; head -n 200 \"\$f\""
         }
+        tombActive = true
         term("tomb: 读取 /data/tombstones ...")
         scope.launch {
             try {
                 val p = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
-                p.inputStream.bufferedReader().use { r -> r.forEachLine { l -> runOnUiThread { term.append(l + "\n") } } }
-                val code = p.waitFor()
-                term("tomb 退出码: $code")
+                val watchdog = launch { kotlinx.coroutines.delay(15000); if (p.isAlive) p.destroy() }
+                runOnUiThread { term.append("\n") }
+                p.inputStream.bufferedReader().use { r ->
+                    r.forEachLine { l -> runOnUiThread { term.append(l + "\n") } }
+                }
+                watchdog.cancel()
+                term("tomb 退出码: ${p.waitFor()}")
+                scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
             } catch (e: Exception) { term("tomb 失败: ${e.message}") }
+            finally { tombActive = false }
         }
     }
 
