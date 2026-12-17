@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.12
+ * MTK PreTool v10.13
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -146,7 +146,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.12  [终端]\n"
+            text = "MTK PreTool v10.13  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -460,6 +460,7 @@ class MainActivity : AppCompatActivity() {
  auth     选择 auth_sv6.auth 授权文件（BROM DAA，0xE2 发送）
  hold     暂停/恢复自动连接（让 antumbra 先握手；vivo Preloader 用）
  antw <args> 武装：下次设备接入时自动执行 antumbra <args>（抢 Preloader 窗口用）
+ tomb     看 /data/tombstones 最近的崩溃栈：tomb / tomb 2 / tomb list
  cdc [baud dataBits stopBits parity dtr rts]  查看/设置 USB 串口参数（dataBits 5-8；停止位 1/2/15=1.5；校验 0无1奇2偶3mark4space；dtr/rts 1/0/on/off）
  upload   上传 DA1+DA2 并进入 DA 模式
  ver      V5: 读 DA 版本
@@ -469,7 +470,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.12  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.13  [终端]\n" }
             "antw" -> {
                 val a = full.removePrefix("antw").trim()
                 if (a.isEmpty()) term("用法: antw <antumbra 参数…>  例: antw -d /sdcard/…/DA.bin -p /sdcard/…/pre.bin pgpt")
@@ -532,6 +533,7 @@ class MainActivity : AppCompatActivity() {
             "pre4" -> scope.launch { withExclusive { doPreStd(0x200, 3000) } }
             "pre5" -> scope.launch { withExclusive { doPreStd(0x6291C, 3000) } }
             "reboot" -> doRebootHost()
+            "tomb" -> doTomb(toks)
             "pre6" -> scope.launch { withExclusive { doPreTotalFirst() } }
             "pre7" -> scope.launch { withExclusive { doPreEchoFirst() } }
             "pre8" -> scope.launch { withExclusive { doPre8() } }
@@ -1447,6 +1449,30 @@ class MainActivity : AppCompatActivity() {
             p.waitFor()
         } catch (e: Exception) {
             term("重启失败: ${e.message}")
+        }
+    }
+
+    /** 看本机 /data/tombstones 里的 native 崩溃栈（需 root） */
+    private fun doTomb(args: List<String>) {
+        if (!useRoot) { term("需要 ROOT 模式"); return }
+        val a = args.getOrNull(1)
+        val script: String
+        if (a == "list") {
+            script = "ls -lt /data/tombstones 2>&1 | head -n 30"
+        } else {
+            val n = (a?.toIntOrNull() ?: 1).coerceIn(1, 200)
+            script = "f=\$(ls -t /data/tombstones/tombstone* 2>/dev/null | sed -n '" + n + "p'); " +
+                "if [ -z \"\$f\" ]; then echo '没有找到 tombstone（/data/tombstones）'; ls -l /data/tombstones 2>&1 | head -n 20; exit 0; fi; " +
+                "echo \"== \$f ==\"; ls -l \"\$f\"; echo '----- 前 200 行 -----'; head -n 200 \"\$f\""
+        }
+        term("tomb: 读取 /data/tombstones ...")
+        scope.launch {
+            try {
+                val p = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+                p.inputStream.bufferedReader().use { r -> r.forEachLine { l -> runOnUiThread { term.append(l + "\n") } } }
+                val code = p.waitFor()
+                term("tomb 退出码: $code")
+            } catch (e: Exception) { term("tomb 失败: ${e.message}") }
         }
     }
 
