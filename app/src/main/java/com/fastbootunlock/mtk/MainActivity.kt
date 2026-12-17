@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.10
+ * MTK PreTool v10.11
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -65,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var antumbraActive = false
     @Volatile private var antumbraProc: Process? = null
     @Volatile private var holdAutoConnect = false   // 暂停自动连接（让 antumbra 先握手）
+    @Volatile private var pendingAutoAnt: String? = null   // antw: 下次设备接入时自动跑的 antumbra 参数
     @Volatile private var running = false
     @Volatile private var connected = false
     private var soc: SocInfo? = null
@@ -123,7 +124,12 @@ class MainActivity : AppCompatActivity() {
                     else @Suppress("DEPRECATION") intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                     if (dev != null && dev.vendorId == 0x0E8D) {
                         term("\n*** 检测到 MTK 设备接入: PID=0x%04X ***".format(dev.productId))
-                        requestOrConnect(dev)
+                        val auto = pendingAutoAnt
+                        if (auto != null) {
+                            pendingAutoAnt = null
+                            term("自动执行 antumbra: $auto")
+                            scope.launch { runAntumbra(auto) }
+                        } else requestOrConnect(dev)
                     }
                 }
             }
@@ -140,7 +146,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.10  [终端]\n"
+            text = "MTK PreTool v10.11  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -453,6 +459,7 @@ class MainActivity : AppCompatActivity() {
  da       解析并显示 DA 容器
  auth     选择 auth_sv6.auth 授权文件（BROM DAA，0xE2 发送）
  hold     暂停/恢复自动连接（让 antumbra 先握手；vivo Preloader 用）
+ antw <args> 武装：下次设备接入时自动执行 antumbra <args>（抢 Preloader 窗口用）
  cdc [baud dataBits stopBits parity dtr rts]  查看/设置 USB 串口参数（dataBits 5-8；停止位 1/2/15=1.5；校验 0无1奇2偶3mark4space；dtr/rts 1/0/on/off）
  upload   上传 DA1+DA2 并进入 DA 模式
  ver      V5: 读 DA 版本
@@ -462,7 +469,16 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.10  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.11  [终端]\n" }
+            "antw" -> {
+                val a = full.removePrefix("antw").trim()
+                if (a.isEmpty()) term("用法: antw <antumbra 参数…>  例: antw -d /sdcard/…/DA.bin -p /sdcard/…/pre.bin pgpt")
+                else {
+                    pendingAutoAnt = a
+                    holdAutoConnect = true
+                    term("已武装：下一次 MTK 设备接入时自动执行 antumbra；已暂停自动连接。现在插线即可")
+                }
+            }
             "hold" -> {
                 holdAutoConnect = !holdAutoConnect
                 if (holdAutoConnect) {
