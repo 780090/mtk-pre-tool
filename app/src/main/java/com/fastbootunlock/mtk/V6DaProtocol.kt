@@ -1,454 +1,767 @@
 // ============================================================
-// V6DaProtocol.kt — MTK V6 (XML) 协议
-// 参考: mtkclient/Library/DA/xmlflash/{xml_lib.py, xml_cmd.py}
-//   包 = 12 字节头(magic, type=1, len) + UTF-8 文本 + NUL
-//   len = 文本字节数 + 1（含结尾 NUL）
-//   会话: CMD:START → 命令 → ack → CMD:END
+// V6DaProtocol.kt — MTK V6 (XML) DA 协议（整包移植 mtkclient xmlflash）
+// 参考: mtkclient/Library/DA/xmlflash/{xml_param.py, xml_cmd.py, xml_lib.py}
+//   - xsend/xread 封包、ack 流程
+//   - CMD:DOWNLOAD-FILE / CMD:UPLOAD-FILE 数据流
+//   - BOOT-TO / DA2 上传、SLA、分区表、READ-FLASH / WRITE-FLASH
 // ============================================================
 package com.fastbootunlock.mtk
 
 import android.util.Log
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private const val TAG = "V6DaProtocol"
 
-/** BROM/DA 硬件信息 */
-data class BromHwInfo(
-    val hwCode: Int = 0,
-    val hwSubCode: Int = 0,
-    val hwVersion: Int = 0,
-    val swVersion: Int = 0,
-    val meId: String = "",
-    val socId: String = "",
-    val securityBoot: Boolean = false,
-    val securityDaAuth: Boolean = false,
-    val securitySla: Boolean = false,
-) {
-    val needAuth: Boolean get() = securityDaAuth || securitySla
-    override fun toString(): String =
-        "hw=0x%04X sub=0x%04X 安全启动=%s DA授权=%s SLA=%s"
-            .format(hwCode, hwSubCode, yn(securityBoot), yn(securityDaAuth), yn(securitySla))
-    private fun yn(b: Boolean) = if (b) "是" else "否"
-}
-
 private const val V6_MAGIC = 0xFEEEEEEF.toInt()
-private const val V6_TYPE_FLOW = 1
-private const val V6_TYPE_MESSAGE = 2
+private const val V6_DT_FLOW = 1
+private const val V6_DT_MESSAGE = 2
 private const val V6_XML_DECL = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+private const val V6_MAX_PACKET = 16 * 1024 * 1024
+
+/** DA 发来的 CMD:DOWNLOAD-FILE：要 host 给它发数据（upload()） */
+data class V6DwnFile(
+    val checksum: String,
+    val info: String,
+    val sourceFile: String,
+    val packetLength: Int,
+)
+
+/** DA 发来的 CMD:UPLOAD-FILE：DA 要把数据发给 host（download()） */
+data class V6UpFile(
+    val checksum: String,
+    val info: String,
+    val targetFile: String,
+    val packetLength: Int,
+)
+
+/** DA 发来的 CMD:FILE-SYS-OPERATION */
+data class V6FileSysOp(val key: String, val filePath: String)
+
+/** GET-HW-INFO 解析出的存储信息 */
+data class V6HwInfo(
+    val storage: String,
+    val blockSize: Int,
+    val ramSize: Long = 0,
+    val lu0Size: Long = 0,
+    val lu1Size: Long = 0,
+    val lu2Size: Long = 0,
+    val lu3Size: Long = 0,
+    val userSize: Long = 0,
+) {
+    val flashSize: Long get() = when (storage.uppercase()) {
+        "UFS" -> maxOf(lu0Size, lu1Size, lu2Size, lu3Size)
+        else -> userSize
+    }
+}
 
 class V6DaProtocol(private val port: MtkPort) {
 
-    // ---------- 底层收发 ----------
+    var storageType: String = ""
+        private set
+    var blockSize: Int = 512
+        private set
+    var hwInfo: V6HwInfo? = null
+        private set
 
-    /** 发 XML（12 字节头 + UTF-8 + NUL，len = 字节数+1） */
-    fun sendXml(xml: String): Boolean = try {
-        val body = xml.toByteArray(Charsets.UTF_8) + 0
-        val hdr = ByteArray(12)
-        putLe32(hdr, 0, V6_MAGIC)
-        putLe32(hdr, 4, V6_TYPE_FLOW)
-        putLe32(hdr, 8, body.size)
-        port.write(hdr)
-        port.write(body)
-        Log.d(TAG, "[TX] ${xml.take(140)}")
-        true
-    } catch (e: Exception) {
-        Log.e(TAG, "sendXml: ${e.message}")
-        false
-    }
-
-    /** 读一个包，返回 (type, text)；超时返回 null */
-    private fun readPacket(timeoutMs: Int): Pair<Int, String>? {
-        port.setTimeout(timeoutMs.toLong())
-        return try {
-            val hdr = port.readExact(12)
-            val magic = getLe32(hdr, 0)
-            val type = getLe32(hdr, 4)
-            val len = getLe32(hdr, 8)
-            if (magic != V6_MAGIC) {
-                Log.e(TAG, "包 magic 错误: 0x%08X".format(magic))
-                return null
-            }
-            var realLen = len
-            if (type == V6_TYPE_MESSAGE) {
-                // MESSAGE 包是 16 字节头：多 4 字节 priority，且 length 含这 4 字节
-                try { port.readExact(4) } catch (e: Exception) { return null }
-                realLen = len - 4
-            }
-            if (realLen < 0 || realLen > 8 * 1024 * 1024) return null
-            val body = if (realLen > 0) port.readExact(realLen) else ByteArray(0)
-            val text = String(body, Charsets.UTF_8).trim('\u0000')
-            if (type == V6_TYPE_MESSAGE) Log.i(TAG, "[DA] $text")
-            Pair(type, text)
-        } catch (e: Exception) {
-            Log.w(TAG, "读包失败: ${e.message}")
-            null
-        } finally {
-            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
-        }
-    }
-
-    /** 发 ack（OK\0） */
-    /** ack：header.len=4，body = 'O','K',0,0（mtkclient xsend("OK\0")） */
-    fun ack(): Boolean = try {
-        val body = byteArrayOf(0x4F, 0x4B, 0x00, 0x00)
-        val hdr = ByteArray(12)
-        putLe32(hdr, 0, V6_MAGIC)
-        putLe32(hdr, 4, V6_TYPE_FLOW)
-        putLe32(hdr, 8, body.size)
-        port.write(hdr); port.write(body)
-        Log.d(TAG, "[TX] ACK(4B)")
-        true
-    } catch (e: Exception) { Log.e(TAG, "ack: ${e.message}"); false }
-
-    /** 读协议响应（跳过日志包） */
-    fun getResponse(timeoutMs: Int = 5000): String? {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            val (type, text) = readPacket(2000) ?: continue
-            if (type != V6_TYPE_FLOW) continue
-            if (text.isBlank()) continue
-            if (text.trim() == "OK!EOT") { Log.d(TAG, "<OK!EOT>"); continue }
-            return text
-        }
-        return null
-    }
-
-    /** 从响应里取 <command> 值 */
-    fun fieldCommand(xml: String): String {
-        val s = xml.indexOf("<command>")
-        val e = xml.indexOf("</command>")
-        if (s < 0 || e <= s) return ""
-        return xml.substring(s + 9, e)
-    }
-
-    // ---------- 命令构造 ----------
-
-    fun buildDa(cmd: String, arg: String = ""): String {
-        val argPart = if (arg.isEmpty()) "" else "<arg>$arg</arg>"
-        return "$V6_XML_DECL<da><version>1.0</version><command>CMD:$cmd</command>$argPart</da>"
-    }
-
-    fun buildBrom(cmd: String, arg: String): String =
-        "$V6_XML_DECL<brom><version>1.0</version><command>CMD:$cmd</command><arg>$arg</arg></brom>"
-
-    /** 发命令并等 CMD:END 确认 */
-    fun sendCommand(xml: String): Boolean {
-        if (!sendXml(xml)) return false
-        val r1 = getResponse() ?: return false
-        if (!r1.contains("OK")) Log.w(TAG, "响应非 OK: ${r1.take(120)}")
-
-        var guard = 0
-        while (guard++ < 200) {
-            val r = getResponse() ?: return false
-            when (val c = fieldCommand(r)) {
-                "CMD:END" -> {
-                    ack()
-                    // DA 随后会发 CMD:START，必须读掉并 ack
-                    val after = getResponse(4000)
-                    if (after != null && fieldCommand(after) == "CMD:START") {
-                        ack(); Log.d(TAG, "END 后 START 已 ack")
-                    } else Log.w(TAG, "END 后未收到 START: ${after?.take(60) ?: "无"}")
-                    return true
-                }
-                "CMD:PROGRESS-REPORT" -> {
-                    ack()   // 只 ack，绝不重发命令
-                }
-                else -> {
-                    Log.w(TAG, "命令结果: $c")
-                    return c.isNotEmpty()
-                }
-            }
-        }
-        return false
-    }
-
-    // ---------- DA 命令 ----------
-
-    fun notifyInitHw(): Boolean = sendCommand(buildDa("NOTIFY-INIT-HW"))
-
-    fun hostSupportedCommands(cap: String =
-        "CMD:DOWNLOAD-FILE^1@CMD:FILE-SYS-OPERATION^1@CMD:PROGRESS-REPORT^1@CMD:UPLOAD-FILE^1@"): Boolean =
-        sendCommand(buildDa("HOST-SUPPORTED-COMMANDS", "<host_capability>$cap</host_capability>"))
-
-    fun setRuntimeParameter(logLevel: String = "INFO", logChannel: String = "UART",
-                            systemOs: String = "LINUX", version: String = "1.1",
-                            battery: String = "AUTO-DETECT", initDram: Boolean = true): Boolean =
-        sendCommand("$V6_XML_DECL<da><version>1.0</version><command>CMD:SET-RUNTIME-PARAMETER</command>" +
-            "<arg><checksum_level>NONE</checksum_level><da_log_level>$logLevel</da_log_level>" +
-            "<log_channel>$logChannel</log_channel><battery_exist>$battery</battery_exist>" +
-            "<system_os>$systemOs</system_os></arg>" +
-            "<adv><initialize_dram>${if (initDram) "YES" else "NO"}</initialize_dram></adv></da>")
-
-    fun setHostInfo(info: String = "Android-OTG"): Boolean =
-        sendCommand(buildDa("SET-HOST-INFO", "<info>$info</info>"))
-
-    // ---- 分区/闪存操作 ----
-    fun readPartitionTable(hostOffset: Long = 0x8000000, length: Int = 0x200000): Boolean =
-        sendCommand(buildDa("READ-PARTITION-TABLE",
-            "<host_mem_offset>0x%X</host_mem_offset><length>0x%X</length>".format(hostOffset, length)))
-
-    fun writePartition(partition: String, hostOffset: Long, length: Long): Boolean =
-        sendCommand(buildDa("WRITE-PARTITION",
-            "<partition>%s</partition>".format(partition) +
-            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
-
-    fun readPartition(partition: String, hostOffset: Long, length: Long): Boolean =
-        sendCommand(buildDa("READ-PARTITION",
-            "<partition>%s</partition>".format(partition) +
-            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
-
-    fun erasePartition(partition: String): Boolean =
-        sendCommand(buildDa("ERASE-PARTITION", "<partition>$partition</partition>"))
-
-    fun readFlash(addr: Long, length: Long): Boolean =
-        sendCommand(buildDa("READ-FLASH",
-            "<address>0x%X</address><length>0x%X</length>".format(addr, length)))
-
-    fun writeFlash(addr: Long, length: Long, hostOffset: Long): Boolean =
-        sendCommand(buildDa("WRITE-FLASH",
-            "<address>0x%X</address><length>0x%X</length>".format(addr, length) +
-            "<source_file>MEM://0x%X</source_file>".format(hostOffset)))
-
-    fun eraseFlash(addr: Long, length: Long): Boolean =
-        sendCommand(buildDa("ERASE-FLASH",
-            "<address>0x%X</address><length>0x%X</length>".format(addr, length)))
-
-    // ---- 安全（vivo 授权核心）----
-    /** 索要授权令牌（SECURITY-GET-AUTH-TOKEN）*/
-    fun securityGetAuthToken(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
-        sendCommand(buildDa("SECURITY-GET-AUTH-TOKEN",
-            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
-
-    /** 写入授权应答（SECURITY-WRITE-AUTH）*/
-    fun securityWriteAuth(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
-        sendCommand(buildDa("SECURITY-WRITE-AUTH",
-            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
-
-    /** 设置刷写策略（关闭/放开鉴权）*/
-    fun securitySetFlashPolicy(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
-        sendCommand(buildDa("SECURITY-SET-FLASH-POLICY",
-            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
-
-    /** 设置 AllInOne 签名 */
-    fun securitySetAllInOneSignature(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
-        sendCommand(buildDa("SECURITY-SET-ALLINONE-SIGNATURE",
-            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
-
-    /** 读设备固件安全信息（返回 SLA 挑战 rnd/hrid/socid）*/
-    fun securityGetDevFwInfo(hostOffset: Long = 0x8000000, length: Int = 0x100000): Boolean =
-        sendCommand(buildDa("SECURITY-GET-DEV-FW-INFO",
-            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
-
-    /** 写私有证书 */
-    fun writePrivateCert(hostOffset: Long, length: Long): Boolean =
-        sendCommand(buildDa("WRITE-PRIVATE-CERT",
-            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
-
-    // ---- 信息查询 ----
-    fun getDaInfo(): Boolean = sendCommand(buildDa("GET-DA-INFO"))
-    fun getSysProperty(name: String = "ro.boot.verifiedbootstate"): Boolean =
-        sendCommand(buildDa("GET-SYS-PROPERTY", "<name>$name</name>"))
-    fun getDownloadedImageFeedback(): Boolean = sendCommand(buildDa("GET-DOWNLOADED-IMAGE-FEEDBACK"))
-    fun getHwInfo(hostOffset: Long = 0x8000000, length: Int = 0x200000): Boolean =
-        sendCommand(buildDa("GET-HW-INFO",
-            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
-
-    // ---- 调试/控制 ----
-    fun debugUfs(): Boolean = sendCommand(buildDa("DEBUG:UFS"))
-    fun debugDramRepair(hostOffset: Long = 0x10000, length: Int = 0x1000): Boolean =
-        sendCommand(buildDa("DEBUG:DRAM-REPAIR",
-            "<mem_offset>0x%X</mem_offset><mem_length>0x%X</mem_length>".format(hostOffset, length)))
-    fun ramTest(startAddr: Long = 0x4000000, length: Int = 0x100000): Boolean =
-        sendCommand(buildDa("RAM-TEST",
-            "<start_address>0x%X</start_address><length>0x%X</length>".format(startAddr, length)))
-    fun emmcControl(op: String): Boolean = sendCommand(buildDa("EMMC-CONTROL", "<operation>$op</operation>"))
-    fun setBootMode(mode: String = "testmode"): Boolean =
-        sendCommand(buildDa("SET-BOOT-MODE", "<mode>$mode</mode>"))
-    fun setRsc(hostOffset: Long, length: Long): Boolean =
-        sendCommand(buildDa("SET-RSC", "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
-    fun readEfuse(hostOffset: Long = 0x11EE0000, length: Int = 0x200): Boolean =
-        sendCommand(buildDa("READ-EFUSE",
-            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
-    fun writeEfuse(hostOffset: Long, length: Long): Boolean =
-        sendCommand(buildDa("WRITE-EFUSE",
-            "<source_file>MEM://0x%X:0x%X</source_file>".format(hostOffset, length)))
-    fun reboot(disconnect: Boolean = false): Boolean =
-        sendCommand(buildDa("REBOOT", "<disconnect>${if (disconnect) "TRUE" else "FALSE"}</disconnect>"))
-    fun flashAll(): Boolean = sendCommand(buildDa("FLASH-ALL"))
-    fun fileSysOperation(op: String, path: String): Boolean =
-        sendCommand(buildDa("FILE-SYS-OPERATION",
-            "<operation>$op</operation><filename>$path</filename>"))
-
-    /** 发命令但不等待完整结束（用于 BOOT-TO，它会转入 DOWNLOAD-FILE 流） */
-    private fun sendCommandNoWait(xml: String): Boolean = sendXml(xml)
-
-    /**
-     * 加载 DA2：BOOT-TO → 等 DOWNLOAD-FILE → OK@len → 循环(OK@0 + 数据块) → CMD:END → CMD:START
-     * 依据 mtkclient xml_lib.upload_da2 / download_file
-     */
-    fun loadDa2(da2: ByteArray, atAddr: Long = 0x40000000L): Boolean {
-        if (!sendCommandNoWait(buildDa("BOOT-TO",
-                "<at_address>0x%X</at_address><jmp_address>0x%X</jmp_address>".format(atAddr, atAddr) +
-                "<source_file>MEM://0x8000000:0x%X</source_file>".format(da2.size)))) {
-            Log.e(TAG, "BOOT-TO 发送失败"); return false
-        }
-        // 等 DOWNLOAD-FILE 请求
-        var pktLen = 0x1000
-        var got = false
-        repeat(20) {
-            if (got) return@repeat
-            val r = getResponse(5000) ?: return@repeat
-            val c = fieldCommand(r)
-            if (c == "CMD:DOWNLOAD-FILE") {
-                Regex("packet_length[^0-9A-Fa-fx]*0x([0-9A-Fa-f]+)").find(r)
-                    ?.groupValues?.get(1)?.toIntOrNull(16)?.let { v -> if (v > 0) pktLen = v }
-                    ?: Regex("packet_length[^0-9]*([0-9]+)").find(r)
-                        ?.groupValues?.get(1)?.toIntOrNull()?.let { v -> if (v > 0) pktLen = v }
-                ack(); got = true
-                Log.i(TAG, "DOWNLOAD-FILE 请求，包长 $pktLen")
-            }
-        }
-        if (!got) { Log.e(TAG, "未收到 DOWNLOAD-FILE"); return false }
-
-        fun sendOkAt(v: Long): Boolean {
-            val s = "OK@0x%X".format(v)
-            return try {
-                val body = (s + "\u0000").toByteArray(Charsets.UTF_8)
-                val hdr = ByteArray(12)
-                putLe32(hdr, 0, V6_MAGIC); putLe32(hdr, 4, V6_TYPE_FLOW); putLe32(hdr, 8, body.size)
-                port.write(hdr); port.write(body)
-                true
-            } catch (e: Exception) { Log.e(TAG, "sendOkAt: ${e.message}"); false }
-        }
-
-        if (!sendOkAt(da2.size.toLong())) { Log.e(TAG, "OK@len 发送失败"); return false }
-        if (getResponse(5000) == null) { Log.e(TAG, "OK@len 无应答"); return false }
-
-        var off = 0
-        var guard = 0
-        while (off < da2.size && guard++ < 20000) {
-            if (!sendOkAt(0)) return false
-            val r = getResponse(5000) ?: run { Log.e(TAG, "OK@0 无应答 @$off"); return false }
-            if (!r.contains("OK")) { Log.e(TAG, "OK@0 异常: ${r.take(60)}"); return false }
-            val n = minOf(pktLen, da2.size - off)
-            try { port.write(da2.copyOfRange(off, off + n)) } catch (e: Exception) { Log.e(TAG, "发块失败: ${e.message}"); return false }
-            off += n
-            val r2 = getResponse(5000)
-            if (r2 == null) { Log.e(TAG, "块回执超时 @$off"); return false }
-            if (off % (pktLen * 16) == 0 || off >= da2.size) Log.i(TAG, "DA2 进度 $off/${da2.size}")
-        }
-
-        // 收尾：DA 会发 CMD:END，ack 后再收 CMD:START
-        var done = false
-        repeat(10) {
-            if (done) return@repeat
-            val r = getResponse(5000) ?: return@repeat
-            when (fieldCommand(r)) {
-                "CMD:END" -> { ack(); done = true }
-                "CMD:PROGRESS-REPORT" -> ack()
-            }
-        }
-        if (!done) Log.w(TAG, "未收到 CMD:END")
-        val st = getResponse(4000)
-        if (st != null && fieldCommand(st) == "CMD:START") { ack(); Log.i(TAG, "DA2 START 已 ack") }
-
-        // DA2 上下文重新初始化
-        hostSupportedCommands()
-        notifyInitHw()
-        Log.i(TAG, "DA2 加载完成 ✓")
-        return true
-    }
-
-    fun canHigherUsbSpeed(hostOffset: Long = 0x8000000, length: Long = 0x40): Boolean =
-        sendCommand(buildDa("CAN-HIGHER-USB-SPEED",
-            "<target_file>MEM://0x%X:0x%X</target_file>".format(hostOffset, length)))
-
-    fun readRegister(bitWidth: Int, baseAddr: Long, memOffset: Long): Boolean =
-        sendCommand(buildDa("READ-REGISTER",
-            "<bit_width>$bitWidth</bit_width><base_address>0x%X</base_address>".format(baseAddr) +
-            "<mem_offset>0x%X</mem_offset>".format(memOffset)))
-
-    fun writeRegister(bitWidth: Int, baseAddr: Long, value: Long): Boolean =
-        sendCommand(buildDa("WRITE-REGISTER",
-            "<bit_width>$bitWidth</bit_width><base_address>0x%X</base_address>".format(baseAddr) +
-            "<value>0x%X</value>".format(value)))
-
-    // ---------- 启动握手 ----------
-
-    /** 等 DA 发来 CMD:START（DA1 跳转成功后） */
-    fun waitForDaStart(timeoutMs: Int = 15000): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            val (type, text) = readPacket(2000) ?: continue
-            if (type != V6_TYPE_FLOW) continue
-            Log.i(TAG, "DA 启动消息: ${text.take(120)}")
-            if (text.contains("CMD:START")) {
-                ack()
-                /// 初始化序列（与 mtkclient xml_lib.upload_da1 一致）
-                setRuntimeParameter()
-                hostSupportedCommands()
-                notifyInitHw()
-                setHostInfo()
-                return true
-            }
-        }
-        Log.e(TAG, "等待 CMD:START 超时")
-        return false
-    }
-
-    // ---------- BROM 层 ----------
-
-    /** BROM 查询硬件信息（V6 设备在 BROM 阶段可用） */
-    fun bromGetHwInfo(): BromHwInfo? {
-        if (!sendXml(buildBrom("GET-HW-INFO", "<target_file>MEM://0x0:0x0</target_file>"))) return null
-        val deadline = System.currentTimeMillis() + 5000
-        val sb = StringBuilder()
-        while (System.currentTimeMillis() < deadline) {
-            val (_, text) = readPacket(1500) ?: continue
-            sb.append(text)
-            if (text.contains("</brom_hw_info>") || text.contains("</brom>")) break
-        }
-        if (sb.isEmpty()) return null
-        return parseBromHwInfo(sb.toString())
-    }
-
-    /** 解析 brom_hw_info 响应 */
-    fun parseBromHwInfo(xml: String): BromHwInfo? {
-        fun tag(n: String): String? {
-            val s = xml.indexOf("<$n>"); val e = xml.indexOf("</$n>")
-            if (s < 0 || e <= s) return null
-            return xml.substring(s + n.length + 2, e)
-        }
-        fun num(n: String): Int = tag(n)?.removePrefix("0x")?.removePrefix("0X")?.toIntOrNull(16) ?: 0
-        fun bool(n: String): Boolean {
-            val v = tag(n)?.lowercase() ?: return false
-            return v == "true" || v == "1" || v == "yes"
-        }
-        if (tag("chip_hw_code") == null && !xml.contains("hw_info")) {
-            Log.w(TAG, "非 hw_info 响应: ${xml.take(160)}")
-            return null
-        }
-        return BromHwInfo(
-            hwCode = num("chip_hw_code"), hwSubCode = num("chip_hw_sub_code"),
-            hwVersion = num("chip_hw_version"), swVersion = num("chip_sw_version"),
-            meId = tag("me_id") ?: "", socId = tag("soc_id") ?: "",
-            securityBoot = bool("security_boot_enabled"),
-            securityDaAuth = bool("security_da_auth_enabled"),
-            securitySla = bool("security_sla_enabled"),
-        )
-    }
-
-    // ---------- 工具 ----------
     companion object {
+        /** 由 getHwInfo() 更新，供之后新建的实例使用 */
+        @Volatile var gStorageType: String = ""
+        @Volatile var gBlockSize: Int = 512
+
         fun getLe16(b: ByteArray, o: Int): Int =
             (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8)
         fun getLe32(b: ByteArray, o: Int): Int =
             (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8) or
-            ((b[o + 2].toInt() and 0xFF) shl 16) or ((b[o + 3].toInt() and 0xFF) shl 24)
+                ((b[o + 2].toInt() and 0xFF) shl 16) or ((b[o + 3].toInt() and 0xFF) shl 24)
         fun putLe32(b: ByteArray, o: Int, v: Int) {
             b[o] = (v and 0xFF).toByte()
             b[o + 1] = ((v shr 8) and 0xFF).toByte()
             b[o + 2] = ((v shr 16) and 0xFF).toByte()
             b[o + 3] = ((v shr 24) and 0xFF).toByte()
         }
+    }
+
+    // ---------- 小工具 ----------
+
+    private fun r32(b: ByteArray, o: Int): Int = getLe32(b, o)
+    private fun w32(b: ByteArray, o: Int, v: Int) = putLe32(b, o, v)
+
+    private fun getField(data: String, field: String): String {
+        val s = data.indexOf("<$field>")
+        if (s < 0) return ""
+        val e = data.indexOf("</$field>", s + field.length + 2)
+        if (e < 0) return ""
+        return data.substring(s + field.length + 2, e)
+    }
+
+    private fun hexOrDec(s: String): Long {
+        val t = s.trim()
+        if (t.isEmpty()) return 0
+        if (t.startsWith("0x", true)) return t.substring(2).toLongOrNull(16) ?: 0
+        return t.toLongOrNull(16) ?: 0
+    }
+
+    // ---------- 底层封包 ----------
+
+    /** 发一个包（12B 头 + data） */
+    fun xsend(data: ByteArray): Boolean = try {
+        val hdr = ByteArray(12)
+        w32(hdr, 0, V6_MAGIC); w32(hdr, 4, V6_DT_FLOW); w32(hdr, 8, data.size)
+        port.write(hdr); port.write(data)
+        true
+    } catch (e: Exception) { Log.e(TAG, "xsend: ${e.message}"); false }
+
+    /** 发文本（末尾自动补 NUL，长度含 NUL） */
+    fun xsendText(text: String): Boolean =
+        xsend(text.toByteArray(Charsets.UTF_8) + byteArrayOf(0))
+
+    fun ack(): Boolean = xsend(byteArrayOf(0x4F, 0x4B, 0x00, 0x00))
+
+    /** ack 数值：OK@0x…（python: xsend(f"OK@{hex(length)}\0")） */
+    fun ackValue(length: Long): Boolean = xsendText("OK@0x%x\u0000".format(length))
+
+    fun ackText(text: String): Boolean = xsendText("OK@$text\u0000")
+
+    /** 读一个包；跳过 MESSAGE 包；返回 (datatype, length) */
+    private fun xread(): Pair<Int, Int>? {
+        var guard = 0
+        while (guard++ < 100000) {
+            val hdr = try { port.readExact(12) } catch (e: Exception) { return null }
+            if (hdr.size < 12) return null
+            val magic = r32(hdr, 0)
+            if (magic != V6_MAGIC) { Log.e(TAG, "xread magic=0x%08X".format(magic)); return null }
+            val type = r32(hdr, 4)
+            var len = r32(hdr, 8)
+            if (type == V6_DT_MESSAGE) {
+                val prio = try { r32(port.readExact(4), 0) } catch (e: Exception) { 0 }
+                len -= 4
+                if (len in 0..V6_MAX_PACKET) {
+                    val body = try {
+                        if (len == 0) ByteArray(0) else port.readExact(len)
+                    } catch (e: Exception) { ByteArray(0) }
+                    Log.i(TAG, "[DA:$prio] ${String(body, Charsets.UTF_8).trimEnd('\u0000')}")
+                }
+                continue
+            }
+            if (type == V6_DT_FLOW) return Pair(type, len)
+            if (len in 1..V6_MAX_PACKET) try { port.readExact(len) } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    /** 读一条 FLOW 响应（跳过 MESSAGE 日志包），返回文本 */
+    fun getResponse(): String {
+        val h = xread() ?: return ""
+        if (h.first != V6_DT_FLOW) return ""
+        val len = h.second
+        if (len < 0 || len > V6_MAX_PACKET) return ""
+        val data = try {
+            if (len == 0) ByteArray(0) else port.readExact(len)
+        } catch (e: Exception) { return "" }
+        return String(data, Charsets.UTF_8).trimEnd('\u0000')
+    }
+
+    private fun getResponseData(): ByteArray {
+        val h = xread() ?: return ByteArray(0)
+        if (h.first != V6_DT_FLOW) return ByteArray(0)
+        val len = h.second
+        if (len <= 0 || len > V6_MAX_PACKET) return ByteArray(0)
+        return try { port.readExact(len) } catch (e: Exception) { ByteArray(0) }
+    }
+
+    /**
+     * 读一条命令结果；返回 (command, result)。
+     * result 可能是 String / ByteArray / V6DwnFile / V6UpFile / V6FileSysOp
+     */
+    fun getCommandResult(): Pair<String, Any?> {
+        var data = getResponse()
+        var cmd = getField(data, "command")
+        if (cmd.isEmpty() && data.contains("OK@")) {
+            val after = data.substringAfter("@")
+            val length = after.removePrefix("0x").removePrefix("0X").toLongOrNull(16) ?: 0L
+            ack()
+            val sresp = getResponse()
+            if (sresp.contains("OK")) {
+                ack()
+                val buf = ByteArrayOutputStream()
+                var remaining = length
+                var guard = 0
+                while (remaining > 0 && guard++ < 100000) {
+                    val chunk = getResponseData()
+                    if (chunk.isEmpty()) break
+                    remaining -= chunk.size
+                    buf.write(chunk)
+                }
+                ack()
+                return Pair("", buf.toByteArray())
+            }
+        }
+        if (cmd == "CMD:PROGRESS-REPORT") {
+            ack()
+            var d = ""
+            var guard = 0
+            while (d != "OK!EOT" && guard++ < 1000) {
+                d = getResponse()
+                ack()
+            }
+            data = getResponse()
+            cmd = getField(data, "command")
+        }
+        when (cmd) {
+            "CMD:START" -> { ack(); return Pair(cmd, "START") }
+            "CMD:DOWNLOAD-FILE" -> {
+                val checksum = getField(data, "checksum")
+                val info = getField(data, "info")
+                val sourceFile = getField(data, "source_file")
+                val pl = hexOrDec(getField(data, "packet_length")).toInt()
+                ack()
+                return Pair(cmd, V6DwnFile(checksum, info, sourceFile, if (pl > 0) pl else 0x1000))
+            }
+            "CMD:UPLOAD-FILE" -> {
+                val checksum = getField(data, "checksum")
+                val info = getField(data, "info")
+                val targetFile = getField(data, "target_file")
+                val pl = hexOrDec(getField(data, "packet_length")).toInt()
+                ack()
+                return Pair(cmd, V6UpFile(checksum, info, targetFile, pl))
+            }
+            "CMD:FILE-SYS-OPERATION" -> {
+                val key = getField(data, "key")
+                val fp = getField(data, "file_path")
+                ack()
+                return Pair(cmd, V6FileSysOp(key, fp))
+            }
+        }
+        if (cmd == "CMD:END") {
+            val result = getField(data, "result")
+            if (data.contains("<message>") && result != "OK") {
+                return Pair(cmd, getField(data, "message"))
+            }
+            return Pair(cmd, result)
+        }
+        return Pair(cmd, "")
+    }
+
+    /** 发一条 DA 命令并读响应（上游 xml_lib.send_command） */
+    fun sendCommand(xmldata: String, noack: Boolean = false): Any? {
+        if (!xsendText(xmldata)) return false
+        val result = getResponse()
+        if (result == "OK") {
+            if (noack) return true
+            val cr = getCommandResult()
+            if (cr.first == "CMD:END") {
+                if (cr.second != "OK") { Log.w(TAG, "CMD:END: ${cr.second}"); return false }
+                ack()
+                val sc = getCommandResult()
+                if (sc.first == "CMD:START") return true
+                return false
+            }
+            return cr.second
+        }
+        if (result == "ERR!UNSUPPORTED") {
+            getCommandResult()
+            ack()
+            val t = getCommandResult()
+            if (t.first == "CMD:START") return false
+            return false
+        }
+        if (result.contains("ERR!")) return result
+        return false
+    }
+
+    /** 上传数据给 DA（CMD:DOWNLOAD-FILE 之后调用） */
+    fun upload(result: V6DwnFile, data: ByteArray, display: Boolean = true, raw: Boolean = false): Boolean {
+        val packetLength = if (result.packetLength > 0) result.packetLength else 0x1000
+        val sourceFile = result.sourceFile
+        val length: Int = if (sourceFile.contains(":")) {
+            hexOrDec(sourceFile.substringAfterLast(":"))
+                .let { if (it <= 0) data.size.toLong() else it }.toInt()
+        } else data.size
+        if (length <= 0 || length > V6_MAX_PACKET) { Log.e(TAG, "upload: 长度异常 $length"); return false }
+        ackValue(length.toLong())
+        var resp = getResponse()
+        if (resp != "OK") { Log.e(TAG, "upload: ACK len 被拒: $resp"); return false }
+        var pos = 0
+        var remaining = length
+        var guard = 0
+        while (remaining > 0 && guard++ < 200000) {
+            ackValue(0)
+            resp = getResponse()
+            if (!resp.contains("OK")) { Log.e(TAG, "upload: ACK0 被拒: $resp"); return false }
+            val n = minOf(packetLength, data.size - pos)
+            if (n <= 0) break
+            if (!xsend(data.copyOfRange(pos, pos + n))) return false
+            resp = getResponse()
+            if (!resp.contains("OK")) { Log.e(TAG, "upload: 数据块被拒: $resp"); return false }
+            pos += n
+            remaining -= packetLength
+        }
+        if (raw) ack()
+        val cr = getCommandResult()
+        ack()
+        if (cr.first == "CMD:END" && cr.second == "OK") {
+            val nx = getCommandResult()
+            return nx.first == "CMD:START"
+        }
+        Log.e(TAG, "upload: 结束: ${cr.first} ${cr.second}")
+        getCommandResult()
+        return false
+    }
+
+    /** 下载 DA 发来的文件数据 */
+    fun download(result: V6UpFile): ByteArray? {
+        val resp = getResponse()
+        if (!resp.contains("OK@")) { Log.e(TAG, "download: $resp"); return null }
+        val length = hexOrDec(resp.substringAfter("@"))
+        ack()
+        val sresp = getResponse()
+        if (!sresp.contains("OK")) return null
+        ack()
+        val buf = ByteArrayOutputStream()
+        var remaining = length
+        var guard = 0
+        while (remaining > 0 && guard++ < 100000) {
+            val chunk = getResponseData()
+            if (chunk.isEmpty()) return null
+            buf.write(chunk)
+            remaining -= chunk.size
+        }
+        ack()
+        return buf.toByteArray()
+    }
+
+    /** 流式下载（分块回调） */
+    fun downloadRaw(result: V6UpFile, onChunk: (ByteArray) -> Unit): Boolean {
+        val resp = getResponse()
+        if (!resp.contains("OK@")) { Log.e(TAG, "downloadRaw: $resp"); return false }
+        val length = hexOrDec(resp.substringAfter("@"))
+        ack()
+        val sresp = getResponse()
+        if (!sresp.contains("OK")) return false
+        ack()
+        var remaining = length
+        var guard = 0
+        while (remaining > 0 && guard++ < 100000) {
+            val chunk = getResponseData()
+            if (chunk.isEmpty()) return false
+            remaining -= chunk.size
+            onChunk(chunk)
+            ack()
+            val r = getResponse()
+            if (!r.contains("OK")) return false
+            ack()
+        }
+        return true
+    }
+
+    // ---------- XML 命令构造 ----------
+
+    private fun createCmd(cmd: String, content: Map<String, List<String>>? = null, version: String = "1.0"): String {
+        val sb = StringBuilder()
+        sb.append(V6_XML_DECL).append("<da><version>").append(version)
+            .append("</version><command>CMD:").append(cmd).append("</command>")
+        if (content != null) {
+            for ((k, v) in content) {
+                sb.append('<').append(k).append('>')
+                for (s in v) sb.append(s)
+                sb.append("</").append(k).append('>')
+            }
+        }
+        sb.append("</da>")
+        return sb.toString()
+    }
+
+    fun cmdNotifyInitHw(): String = createCmd("NOTIFY-INIT-HW")
+
+    fun cmdHostSupportedCommands(cap: String = "CMD:DOWNLOAD-FILE^1@CMD:FILE-SYS-OPERATION^1@CMD:PROGRESS-REPORT^1@CMD:UPLOAD-FILE^1@"): String =
+        createCmd("HOST-SUPPORTED-COMMANDS", mapOf("arg" to listOf(
+            "<host_capability>$cap</host_capability>")))
+
+    fun cmdSetRuntimeParameter(checksumLevel: String = "NONE", batteryExist: String = "AUTO-DETECT",
+                               daLogLevel: String = "INFO", logChannel: String = "UART",
+                               systemOs: String = "LINUX", version: String = "1.1",
+                               initializeDram: Boolean = true): String =
+        createCmd("SET-RUNTIME-PARAMETER", mapOf(
+            "arg" to listOf(
+                "<checksum_level>$checksumLevel</checksum_level>",
+                "<battery_exist>$batteryExist</battery_exist>",
+                "<da_log_level>$daLogLevel</da_log_level>",
+                "<log_channel>$logChannel</log_channel>",
+                "<system_os>$systemOs</system_os>"),
+            "adv" to listOf("<initialize_dram>${if (initializeDram) "YES" else "NO"}</initialize_dram>")
+        ), version)
+
+    fun cmdBootTo(atAddr: Long, jmpAddr: Long, hostOffset: Long = 0x7fe83c09a04cL, length: Long): String =
+        createCmd("BOOT-TO", mapOf("arg" to listOf(
+            "<at_address>0x%x</at_address>".format(atAddr),
+            "<jmp_address>0x%x</jmp_address>".format(jmpAddr),
+            "<source_file>MEM://0x%x:0x%x</source_file>".format(hostOffset, length))))
+
+    fun cmdReadPartitionTable(hostMemOffset: Long = 0x7fe83c538720L, length: Long = 0x200000L): String =
+        createCmd("READ-PARTITION-TABLE", mapOf("arg" to listOf(
+            "<target_file>MEM://0x%x:0x%x</target_file>".format(hostMemOffset, length))))
+
+    fun cmdWriteFlash(partition: String = "EMMC-USER", offset: Long = 0,
+                      hostOffset: Long = 0x8000000L, length: Long): String =
+        createCmd("WRITE-FLASH", mapOf("arg" to listOf(
+            "<partition>$partition</partition>",
+            "<offset>0x%x</offset>".format(offset),
+            "<source_file>MEM://0x%x:0x%x</source_file>".format(hostOffset, length))))
+
+    fun cmdReadFlash(partition: String = "EMMC-USER", offset: Long = 0, length: Long): String =
+        createCmd("READ-FLASH", mapOf("arg" to listOf(
+            "<partition>$partition</partition>",
+            "<offset>0x%x</offset>".format(offset),
+            "<length>0x%x</length>".format(length),
+            "<target_file>ROM_0</target_file>")))
+
+    fun cmdEraseFlash(partition: String = "EMMC-USER", offset: Long = 0, length: Long): String =
+        createCmd("ERASE-FLASH", mapOf("arg" to listOf(
+            "<partition>$partition</partition>",
+            "<offset>0x%x</offset>".format(offset),
+            "<length>0x%x</length>".format(length))))
+
+    fun cmdErasePartition(partition: String): String =
+        createCmd("ERASE-PARTITION", mapOf("arg" to listOf("<partition>$partition</partition>")))
+
+    fun cmdGetSysProperty(key: String = "DA.SLA", hostMemOffset: Long = 0x7fe83c138700L, length: Long = 0x200000L): String =
+        createCmd("GET-SYS-PROPERTY", mapOf("arg" to listOf(
+            "<key>$key</key>",
+            "<target_file>MEM://0x%x:0x%x</target_file>".format(hostMemOffset, length))))
+
+    fun cmdGetHwInfo(hostMemOffset: Long = 0x7fe83c138700L, length: Long = 0x200000L): String =
+        createCmd("GET-HW-INFO", mapOf("arg" to listOf(
+            "<target_file>MEM://0x%x:0x%x</target_file>".format(hostMemOffset, length))))
+
+    fun cmdGetDevInfo(hostMemOffset: Long = 0x8000000L, length: Long = 0x100000L): String =
+        createCmd("SECURITY-GET-DEV-FW-INFO", mapOf("arg" to listOf(
+            "<target_file>MEM://0x%x:0x%x</target_file>".format(hostMemOffset, length))))
+
+    fun cmdGetDaInfo(memOffset: Long = 0x2000000L, memLength: Long = 0x20000L): String =
+        createCmd("GET-DA-INFO", mapOf("arg" to listOf(
+            "<target_file>MEM://0x%x:0x%x</target_file>".format(memOffset, memLength))))
+
+    fun cmdCanHigherUsbSpeed(hostMemOffset: Long = 0x7fe8463ed240L, length: Long = 0x40L): String =
+        createCmd("CAN-HIGHER-USB-SPEED", mapOf("arg" to listOf(
+            "<target_file>MEM://0x%x:0x%x</target_file>".format(hostMemOffset, length))))
+
+    fun cmdSetHostInfo(hostInfo: String = ""): String {
+        val hi = if (hostInfo.isEmpty())
+            SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US).format(Date()) else hostInfo
+        return createCmd("SET-HOST-INFO", mapOf("arg" to listOf("<info>$hi</info>")))
+    }
+
+    fun cmdEmmcControl(function: String = "GET-RPMB-STATUS",
+                       memOffset: Long = 0x7fe83c338710L, memLength: Long = 0x200000L): String =
+        createCmd("EMMC-CONTROL", mapOf("arg" to listOf(
+            "<function>$function</function>",
+            "<target_file>MEM://0x%x:0x%x</target_file>".format(memOffset, memLength))))
+
+    fun cmdSecuritySetFlashPolicy(hostOffset: Long = 0x8000000L, length: Long = 0x100000L): String =
+        createCmd("SECURITY-SET-FLASH-POLICY", mapOf("arg" to listOf(
+            "<source_file>MEM://0x%x:0x%x</source_file>".format(hostOffset, length))))
+
+    fun cmdSecuritySetAllInOneSignature(hostOffset: Long = 0x8000000L, length: Long = 0x100000L,
+                                        filename: String? = null): String =
+        createCmd("SECURITY-SET-ALLINONE-SIGNATURE", mapOf("arg" to listOf(
+            "<source_file>${filename ?: "MEM://0x%x:0x%x".format(hostOffset, length)}</source_file>")))
+
+    fun cmdReboot(disconnect: Boolean = false): String =
+        createCmd("REBOOT", mapOf("arg" to listOf(
+            "<action>${if (disconnect) "DISCONNECT" else "IMMEDIATE"}</action>")))
+
+    fun cmdReadReg(bitWidth: Int = 32, baseAddress: Long = 0x1000,
+                   memOffset: Long = 0x8000000L, memLength: Long = 0x4L): String =
+        createCmd("READ-REGISTER", mapOf("arg" to listOf(
+            "<bit_width>$bitWidth</bit_width>",
+            "<base_address>0x%x</base_address>".format(baseAddress),
+            "<target_file>MEM://0x%x:0x%x</target_file>".format(memOffset, memLength))))
+
+    fun cmdWriteReg(bitWidth: Int = 32, baseAddress: Long = 0x1000,
+                    memOffset: Long = 0x8000000L, memLength: Long = 0x4L): String =
+        createCmd("WRITE-REGISTER", mapOf("arg" to listOf(
+            "<bit_width>$bitWidth</bit_width>",
+            "<base_address>0x%x</base_address>".format(baseAddress),
+            "<source_file>MEM://0x%x:0x%x</source_file>".format(memOffset, memLength))))
+
+    fun cmdGetDownloadedImageFeedback(memOffset: Long = 0x2000000L, memLength: Long = 0x20000L): String =
+        createCmd("GET-DOWNLOADED-IMAGE-FEEDBACK", mapOf("arg" to listOf(
+            "<target_file>MEM://0x%x:0x%x</target_file>".format(memOffset, memLength))))
+
+    // ---------- 高层流程 ----------
+
+    fun setupEnv(): Any? = sendCommand(cmdSetRuntimeParameter())
+
+    fun setupHwInit(): Boolean {
+        sendCommand(cmdHostSupportedCommands())
+        sendCommand(cmdNotifyInitHw())
+        return true
+    }
+
+    fun setupHostInfo(): Any? = sendCommand(cmdSetHostInfo())
+
+    fun changeUsbSpeed(): Boolean {
+        val r = sendCommand(cmdCanHigherUsbSpeed())
+        if (r == false) return false
+        return true
+    }
+
+    /** DA1 跳转后等 CMD:START → ack → 初始化序列 */
+    fun waitForDaStart(timeoutMs: Int = 15000): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        try {
+            port.setTimeout(2000)
+            while (System.currentTimeMillis() < deadline) {
+                val cr = getCommandResult()
+                if (cr.first == "CMD:START" || cr.second == "START") {
+                    setupEnv()
+                    setupHwInit()
+                    setupHostInfo()
+                    return true
+                }
+            }
+        } finally {
+            port.setTimeout(MtkTimeouts.MAX_TIMEOUT)
+        }
+        Log.e(TAG, "等待 CMD:START 超时")
+        return false
+    }
+
+    /** 发送 BOOT-TO 并把 DA2 数据上传（CMD:DOWNLOAD-FILE 流） */
+    fun bootTo(addr: Long, data: ByteArray): Boolean {
+        val res = sendCommand(cmdBootTo(addr, addr, length = data.size.toLong()))
+        if (res is V6DwnFile) return upload(res, data)
+        Log.e(TAG, "bootTo 响应异常: $res")
+        return false
+    }
+
+    /**
+     * 加载 DA2：BOOT-TO → upload → setup_hw_init → CAN-HIGHER-USB-SPEED
+     * → checkSla → getHwInfo（= xml_lib.upload_da 的 DA2 段）
+     */
+    fun loadDa2(da2: ByteArray, atAddr: Long = 0x40000000L): Boolean {
+        if (!bootTo(atAddr, da2)) { Log.e(TAG, "boot_to 失败"); return false }
+        Log.i(TAG, "DA2 已启动")
+        setupHwInit()
+        changeUsbSpeed()
+        val sla = checkSla()
+        Log.i(TAG, "DA XML SLA=${sla?.let { if (it) "enabled" else "disabled" } ?: "unknown"}")
+        getHwInfo()
+        return true
+    }
+
+    /** 读一个系统属性（字节） */
+    fun getSysProperty(key: String = "DA.SLA", length: Long = 0x200000L): ByteArray? {
+        val r = sendCommand(cmdGetSysProperty(key, length = length), noack = true)
+        if (r != true) { Log.w(TAG, "GET-SYS-PROPERTY($key) 被拒: $r"); return null }
+        val cr = getCommandResult()
+        val up = cr.second as? V6UpFile ?: return null
+        val data = download(up) ?: return null
+        val cr2 = getCommandResult()
+        ack()
+        if (cr2.second != "OK") return null
+        val cr3 = getCommandResult()
+        if (cr3.second != "START") return null
+        return data
+    }
+
+    /** DA.SLA 开/关；null=未知 */
+    fun checkSla(): Boolean? {
+        val data = getSysProperty("DA.SLA") ?: return null
+        val text = String(data, Charsets.UTF_8)
+        val i = text.indexOf("item key=")
+        if (i < 0) return null
+        val rest = text.substring(i + 8)
+        val gt = rest.indexOf('>')
+        val lt = rest.indexOf('<', if (gt >= 0) gt else 0)
+        if (gt < 0 || lt < 0) return null
+        return rest.substring(gt + 1, lt) != "DISABLED"
+    }
+
+    /** 读设备固件安全信息（rnd/hrid/socid） */
+    fun getDevInfo(): Map<String, String>? {
+        val r = sendCommand(cmdGetDevInfo(), noack = true)
+        if (r != true) return null
+        val cr = getCommandResult()
+        val up = cr.second as? V6UpFile ?: return null
+        val data = download(up) ?: return null
+        val cr2 = getCommandResult()
+        ack()
+        if (cr2.second != "OK") return null
+        val cr3 = getCommandResult()
+        if (cr3.second != "START") return null
+        val text = String(data, Charsets.UTF_8)
+        val out = HashMap<String, String>()
+        for (k in listOf("rnd", "hrid", "socid")) {
+            val v = getField(text, k)
+            if (v.isNotEmpty()) out[k] = v
+        }
+        return out
+    }
+
+    /** GET-HW-INFO：存储类型 / 块大小 / 各 LUN 大小 */
+    fun getHwInfo(): Boolean {
+        val r = sendCommand(cmdGetHwInfo(), noack = true)
+        if (r != true) { Log.w(TAG, "GET-HW-INFO 被拒: $r"); return false }
+        val cr = getCommandResult()
+        val up = cr.second as? V6UpFile ?: run {
+            Log.w(TAG, "GET-HW-INFO: ${cr.first} ${cr.second}"); return false
+        }
+        val data = download(up) ?: return false
+        val cr2 = getCommandResult()
+        ack()
+        if (cr2.second != "OK") { Log.w(TAG, "GET-HW-INFO END: ${cr2.second}"); return false }
+        val cr3 = getCommandResult()
+        if (cr3.second != "START") return false
+        val xml = String(data, Charsets.UTF_8)
+        val storage = getField(xml, "storage")
+        storageType = storage
+        gStorageType = storage
+        var bs = hexOrDec(getField(xml, "block_size")).toInt()
+        if (bs <= 0) bs = 512
+        blockSize = bs
+        gBlockSize = bs
+        val info = V6HwInfo(
+            storage = storage,
+            blockSize = bs,
+            ramSize = hexOrDec(getField(xml, "ram_size")),
+            lu0Size = hexOrDec(getField(xml, "lua0_size")),
+            lu1Size = hexOrDec(getField(xml, "lua1_size")),
+            lu2Size = hexOrDec(getField(xml, "lua2_size")),
+            lu3Size = hexOrDec(getField(xml, "lua3_size")),
+            userSize = hexOrDec(getField(xml, "user_size")),
+        )
+        hwInfo = info
+        Log.i(TAG, "hw_info: storage=$storage block=%d flash=%d".format(bs, info.flashSize))
+        return true
+    }
+
+    /** 默认分区类型（XML 的 <partition> 值） */
+    fun defaultPartType(): String = when (storageType.uppercase().ifEmpty { gStorageType.uppercase() }) {
+        "UFS" -> "UFS-LUA2"
+        "NAND" -> "NAND-WHOLE"
+        "NOR" -> "NOR-WHOLE"
+        else -> "EMMC-USER"
+    }
+
+    /** 读分区表（XML）→ PartInfo（start/size 为字节） */
+    fun readPartitionTable(): List<PartInfo>? {
+        val r = sendCommand(cmdReadPartitionTable(), noack = true)
+        if (r != true) { Log.w(TAG, "READ-PARTITION-TABLE 被拒: $r"); return null }
+        val cr = getCommandResult()
+        val up = cr.second as? V6UpFile ?: run {
+            Log.w(TAG, "READ-PARTITION-TABLE: ${cr.first} ${cr.second}"); return null
+        }
+        val data = download(up) ?: return null
+        val cr2 = getCommandResult()
+        ack()
+        if (cr2.second != "OK") { Log.w(TAG, "分区表 END: ${cr2.second}"); return null }
+        val cr3 = getCommandResult()
+        if (cr3.second != "START") return null
+        val xml = String(data, Charsets.UTF_8)
+        val out = ArrayList<PartInfo>()
+        for (item in xml.split("<pt>")) {
+            val name = getField(item, "name")
+            if (name.isEmpty()) continue
+            val start = hexOrDec(getField(item, "start"))
+            val size = hexOrDec(getField(item, "size"))
+            if (size <= 0) continue
+            out.add(PartInfo(name, start, size, out.size))
+        }
+        return out
+    }
+
+    /** 读闪存（offset/length 字节），分块回调 */
+    fun readFlash(offset: Long, length: Long, onChunk: (ByteArray) -> Unit): Boolean {
+        val partType = defaultPartType()
+        val r = sendCommand(cmdReadFlash(partType, offset, length), noack = true)
+        if (r != true) { Log.w(TAG, "READ-FLASH 被拒: $r"); return false }
+        val cr = getCommandResult()
+        val up = cr.second as? V6UpFile ?: run {
+            Log.w(TAG, "READ-FLASH: ${cr.first} ${cr.second}"); return false
+        }
+        if (!downloadRaw(up, onChunk)) return false
+        val cr2 = getCommandResult()
+        if (cr2.second == "START") return true
+        if (cr2.first == "CMD:END") {
+            ack()
+            val cr3 = getCommandResult()
+            if (cr3.second == "START") return true
+        }
+        Log.w(TAG, "READ-FLASH 收尾: ${cr2.first} ${cr2.second}")
+        return false
+    }
+
+    /** 写闪存（offset 字节）；数据按 512 对齐 */
+    fun writeFlash(offset: Long, data: ByteArray): Boolean {
+        val partType = defaultPartType()
+        var d = data
+        if (d.size % 512 != 0) {
+            val pad = ByteArray(512 - d.size % 512)
+            d = d + pad
+        }
+        val length = d.size.toLong()
+        val r = sendCommand(cmdWriteFlash(partType, offset, length = length), noack = true)
+        if (r != true) { Log.w(TAG, "WRITE-FLASH 被拒: $r"); return false }
+        val cr = getCommandResult()
+        val fs = cr.second as? V6FileSysOp ?: run {
+            Log.w(TAG, "WRITE-FLASH: ${cr.first} ${cr.second}"); return false
+        }
+        if (fs.key != "FILE-SIZE") { Log.w(TAG, "WRITE-FLASH key=${fs.key}"); return false }
+        ackValue(length)
+        val cr2 = getCommandResult()
+        val dw = cr2.second as? V6DwnFile ?: run {
+            Log.w(TAG, "WRITE-FLASH 无 DOWNLOAD-FILE: ${cr2.first} ${cr2.second}"); return false
+        }
+        return upload(dw, d, raw = true)
+    }
+
+    fun eraseFlash(offset: Long, length: Long): Boolean {
+        val r = sendCommand(cmdEraseFlash(defaultPartType(), offset, length))
+        return r == true
+    }
+
+    /** 读 DA 信息（以 UPLOAD-FILE 方式返回） */
+    fun getDaInfo(): Boolean {
+        val r = sendCommand(cmdGetDaInfo(), noack = true)
+        if (r != true) { Log.w(TAG, "GET-DA-INFO 被拒: $r"); return false }
+        val cr = getCommandResult()
+        val up = cr.second as? V6UpFile ?: return false
+        val data = download(up) ?: return false
+        val cr2 = getCommandResult()
+        ack()
+        if (cr2.second != "OK") return false
+        val cr3 = getCommandResult()
+        if (cr3.second != "START") return false
+        Log.i(TAG, "DA info: " + String(data, Charsets.UTF_8))
+        return true
+    }
+
+    /** 生命周期状态（部分 DA） */
+    fun checkLifecycle(): Boolean? {
+        val r = sendCommand(cmdEmmcControl("LIFE-CYCLE-STATUS"), noack = true)
+        if (r != true) return null
+        val cr = getCommandResult()
+        val up = cr.second as? V6UpFile
+        if (up == null) {
+            if (cr.first == "CMD:END") { ack(); getCommandResult() }
+            return null
+        }
+        val data = download(up) ?: return null
+        val cr2 = getCommandResult()
+        ack()
+        if (cr2.second == "OK") {
+            val cr3 = getCommandResult()
+            if (cr3.second == "START") return data.contentEquals(byteArrayOf(0x4F, 0x4B, 0x00))
+        }
+        return null
+    }
+
+    fun shutdown(): Boolean {
+        val r = sendCommand(cmdReboot(false))
+        return r == true
     }
 }

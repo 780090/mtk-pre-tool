@@ -31,7 +31,7 @@ import kotlinx.coroutines.cancel
 import java.io.File
 
 /**
- * MTK PreTool v10.14
+ * MTK PreTool v10.15
  * 流程：选文件(可选) → 开始 → 监听 USB → 连上进入终端
  */
 class MainActivity : AppCompatActivity() {
@@ -147,7 +147,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.14  [终端]\n"
+            text = "MTK PreTool v10.15  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -471,7 +471,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.14  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.15  [终端]\n" }
             "antw" -> {
                 val a = full.removePrefix("antw").trim()
                 if (a.isEmpty()) term("用法: antw <antumbra 参数…>  例: antw -d /sdcard/…/DA.bin -p /sdcard/…/pre.bin pgpt")
@@ -1503,6 +1503,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun doListParts() {
         val port = manager.activePortOrNull() ?: run { term("端口未连接"); return }
+        if (soc?.generation == "V6") {
+            val list = V6DaProtocol(port).readPartitionTable()
+            if (list == null) { term("V6 读分区表失败（需已进入 DA 模式）"); return }
+            parts = list
+            term("V6 分区表: ${parts.size} 个（start/size 字节）")
+            parts.take(60).forEach { p ->
+                term("  %2d %-20s %s @0x%X".format(p.index, p.name, PartTable.humanSize(p.size), p.start))
+            }
+            if (parts.size > 60) term("  ... 共 ${parts.size} 个")
+            return
+        }
         val v5 = V5DaProtocol(port)
         val raw = v5.getPartitionTable()
         if (raw == null) { term("读分区表失败（需已进入 DA 模式）"); return }
@@ -1523,6 +1534,19 @@ class MainActivity : AppCompatActivity() {
         if (parts.isEmpty()) { term("先运行 parts"); return }
         val p = findPart(arg) ?: run { term("没找到分区: $arg"); return }
         val port = manager.activePortOrNull() ?: return
+        if (soc?.generation == "V6") {
+            val out = java.io.File(Environment.getExternalStorageDirectory(), "Download/DSH-Go/dump_${p.name}.img")
+            try {
+                out.parentFile?.mkdirs()
+                var written = 0L
+                val ok = java.io.FileOutputStream(out).use { fos ->
+                    V6DaProtocol(port).readFlash(p.start, p.size) { chunk -> fos.write(chunk); written += chunk.size }
+                }
+                if (!ok) { term("V6 读取失败"); return }
+                term("已保存: ${out.absolutePath} ($written 字节)")
+            } catch (e: Exception) { term("保存失败: ${e.message}") }
+            return
+        }
         term("读取 ${p.name} (${PartTable.humanSize(p.size)}) ...")
         val data = V5DaProtocol(port).readPartition(p.start, p.size) { done ->
             if (done % (4L * 1024 * 1024) < 0x10000) term("  已读 ${PartTable.humanSize(done)}")
@@ -1540,6 +1564,12 @@ class MainActivity : AppCompatActivity() {
         val img = selectedImage ?: run { term("请先点「选择镜像」选一个 .img"); return }
         if (img.size > p.size) { term("镜像 ${img.size} 字节 > 分区 ${p.size} 字节，拒绝"); return }
         val port = manager.activePortOrNull() ?: return
+        if (soc?.generation == "V6") {
+            term("V6 写入 ${p.name} ← ${img.size} 字节 ...")
+            val ok = V6DaProtocol(port).writeFlash(p.start, img)
+            term(if (ok) "写入成功 ✓" else "写入失败 ✗")
+            return
+        }
         term("写入 ${p.name} ← ${img.size} 字节 ...")
         val ok = V5DaProtocol(port).writePartition(p.start, img) { done ->
             if (done % (4L * 1024 * 1024) < 0x10000) term("  已写 ${PartTable.humanSize(done)}")
@@ -1606,8 +1636,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun doGpt() {
         val s = soc ?: run { term("未连接"); return }
-        if (s.generation == "V6") { term("V6 请用 READ-PARTITION-TABLE（待实现）"); return }
         val port = manager.activePortOrNull() ?: run { term("端口为空"); return }
+        if (s.generation == "V6") {
+            val list = V6DaProtocol(port).readPartitionTable()
+            if (list == null) { term("V6 读分区表失败"); return }
+            parts = list
+            term("V6 分区表: ${parts.size} 个")
+            parts.take(20).forEach { p ->
+                term("  %2d %-20s %s".format(p.index, p.name, PartTable.humanSize(p.size)))
+            }
+            return
+        }
         val t = V5DaProtocol(port).getPartitionTable()
         term(if (t != null) "分区表: ${t.size} 字节" else "分区表读取失败")
     }
