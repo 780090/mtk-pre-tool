@@ -147,6 +147,7 @@ class MtkDeviceManager(private val usbManager: UsbManager) {
                 val authProto = PlProtocol(p)
                 val okAuth = authProto.sendAuth(authBytes)
                 progress(if (okAuth) "auth 已接受 ✓" else "auth 未接受: ${authProto.authError}（继续尝试 DA）")
+                if (okAuth) progress(loader.probeSlaAfterAuth())
             }
             if (!loader.sendDa(da1, addr1, sig1)) { progress("DA1 上传失败"); return@transaction false }
             progress("DA1 已上传，跳转中...")

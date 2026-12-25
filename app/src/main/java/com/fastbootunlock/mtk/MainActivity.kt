@@ -36,6 +36,9 @@ import java.io.File
  */
 class MainActivity : AppCompatActivity() {
 
+    private fun verName(): String =
+        try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" }
+
     companion object {
         private const val TAG = "MainActivity"
         private const val ACTION_USB_PERMISSION = "com.fastbootunlock.mtk.USB_PERMISSION"
@@ -147,7 +150,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#33FF66"))
             setBackgroundColor(Color.parseColor("#0A0A0A"))
             setPadding(24, 24, 24, 24)
-            text = "MTK PreTool v10.15  [终端]\n"
+            text = "MTK PreTool v${verName()}  [终端]\n"
             setTextIsSelectable(true)       // 可长按选择复制
             setOnLongClickListener {
                 val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -471,7 +474,7 @@ class MainActivity : AppCompatActivity() {
  ka       keep-alive 开关（默认关）
  clear    清屏
 """.trimIndent())
-            "clear" -> runOnUiThread { term.text = "MTK PreTool v10.15  [终端]\n" }
+            "clear" -> runOnUiThread { term.text = "MTK PreTool v${verName()}  [终端]\n" }
             "antw" -> {
                 val a = full.removePrefix("antw").trim()
                 if (a.isEmpty()) term("用法: antw <antumbra 参数…>  例: antw -d /sdcard/…/DA.bin -p /sdcard/…/pre.bin pgpt")

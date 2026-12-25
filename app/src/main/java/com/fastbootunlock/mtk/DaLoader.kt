@@ -47,6 +47,25 @@ class DaLoader(private val port: AndroidUsbPort) {
         (v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte(),
         ((v ushr 16) and 0xFF).toByte(), ((v ushr 24) and 0xFF).toByte())
 
+    /** 诊断：auth 后立即发 0xE3，读回最多 200B（Xiaomi flash.dll 顺序：auth → SLA token） */
+    fun probeSlaAfterAuth(): String {
+        val out = java.io.ByteArrayOutputStream()
+        try {
+            port.write(byteArrayOf(0xE3.toByte()))
+            val end = System.currentTimeMillis() + 2500
+            while (System.currentTimeMillis() < end && out.size() < 200) {
+                val chunk = port.readSome(64, 300)
+                if (chunk.isEmpty()) { if (out.size() > 0) break; continue }
+                out.write(chunk)
+            }
+        } catch (e: Exception) {
+            return "[SLA] probe 异常: ${e.message}"
+        }
+        val b = out.toByteArray()
+        if (b.isEmpty()) return "[SLA] auth 后 0xE3 无响应（2.5s）"
+        return "[SLA] auth 后 0xE3 响应 ${b.size}B: " + b.take(96).joinToString("") { "%02X".format(it) }
+    }
+
     /** BROM SLA 挑战（对照 mtkclient mtk_preloader.py handle_sla isbrom=True） */
     private fun handleBromSla(): Boolean {
         for ((idx, key) in SlaKeys.BROM.withIndex()) {
