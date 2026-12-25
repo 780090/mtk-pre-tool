@@ -12,8 +12,8 @@ android {
         applicationId = "com.fastbootunlock.mtkpre"
         minSdk = 26
         targetSdk = 34
-        versionCode = 117
-        versionName = "10.17"
+        versionCode = 118
+        versionName = "10.18"
     }
     androidResources {
         noCompress += listOf("bin", "img", "antumbra")

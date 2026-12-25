@@ -47,23 +47,20 @@ class DaLoader(private val port: AndroidUsbPort) {
         (v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte(),
         ((v ushr 16) and 0xFF).toByte(), ((v ushr 24) and 0xFF).toByte())
 
-    /** 诊断：auth 后立即发 0xE3，读回最多 200B（Xiaomi flash.dll 顺序：auth → SLA token） */
-    fun probeSlaAfterAuth(): String {
+    /** auth 后被 BROM 要求做 SLA（Xiaomi flash.dll 顺序：auth → 0xE3 挑战 → 签名 → 才允许 SEND_DA） */
+    fun slaAfterAuth(): Boolean = handleBromSla()
+
+    /** 等满 n 字节或超时，返回实际收到的（不抛异常） */
+    private fun readByteArrayTimeout(n: Int, totalMs: Long): ByteArray {
         val out = java.io.ByteArrayOutputStream()
-        try {
-            port.write(byteArrayOf(0xE3.toByte()))
-            val end = System.currentTimeMillis() + 2500
-            while (System.currentTimeMillis() < end && out.size() < 200) {
-                val chunk = port.readSome(64, 300)
-                if (chunk.isEmpty()) { if (out.size() > 0) break; continue }
-                out.write(chunk)
-            }
-        } catch (e: Exception) {
-            return "[SLA] probe 异常: ${e.message}"
+        val end = System.currentTimeMillis() + totalMs
+        while (out.size() < n && System.currentTimeMillis() < end) {
+            try {
+                val c = port.readSome(minOf(64, n - out.size()), 250)
+                if (c.isNotEmpty()) out.write(c)
+            } catch (_: Exception) {}
         }
-        val b = out.toByteArray()
-        if (b.isEmpty()) return "[SLA] auth 后 0xE3 无响应（2.5s）"
-        return "[SLA] auth 后 0xE3 响应 ${b.size}B: " + b.take(96).joinToString("") { "%02X".format(it) }
+        return out.toByteArray()
     }
 
     /** BROM SLA 挑战（对照 mtkclient mtk_preloader.py handle_sla isbrom=True） */
@@ -79,7 +76,13 @@ class DaLoader(private val port: AndroidUsbPort) {
                 if (st > 0xFF) { log("[SLA] 状态错误 0x%04X".format(st)); return false }
                 val clen = readU32Be() ?: run { log("[SLA] 读 challenge 长度失败"); return false }
                 if (clen <= 0 || clen > 0x10000) { log("[SLA] challenge 长度异常 $clen"); return false }
-                val chal = port.readExact(clen)
+                log("[SLA] key#$idx challenge 长度 $clen")
+                val chal = readByteArrayTimeout(clen, 6000)
+                if (chal.size < clen) {
+                    log("[SLA] challenge 只收到 ${chal.size}/$clen B: " + chal.take(64).joinToString("") { "%02X".format(it) })
+                    return false
+                }
+                log("[SLA] challenge ${chal.size}B: " + chal.take(32).joinToString("") { "%02X".format(it) } + "...")
                 val resp = SlaKeys.bromChallenge(chal, key)
                 if (resp.isEmpty()) { log("[SLA] key#$idx 计算失败"); return false }
                 log("[SLA] key#$idx 响应 ${resp.size}B")
