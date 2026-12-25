@@ -84,6 +84,16 @@ class MainActivity : AppCompatActivity() {
     private var monitorJob: kotlinx.coroutines.Job? = null
     private var keepAliveJobRef: kotlinx.coroutines.Job? = null
     @Volatile private var keepAliveEnabled = false   // 实测 0x80 会让 BROM 停止响应
+    @Volatile private var autoCopy = true            // 自动把终端日志复制到剪贴板
+    private val copyHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val copyJob = Runnable { copyLogToClipboard() }
+
+    private fun copyLogToClipboard() {
+        try {
+            val cb = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cb.setPrimaryClip(android.content.ClipData.newPlainText("mtk_log", term.text.toString()))
+        } catch (_: Exception) {}
+    }
 
     private val pickDa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { daUri = uri; daBytesCache = null; refreshButtons(); term("已选择 DA: ${queryName(uri)} (自定义)") }
@@ -224,6 +234,7 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             term.append("\n$line")
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+            if (autoCopy) { copyHandler.removeCallbacks(copyJob); copyHandler.postDelayed(copyJob, 300) }
         }
     }
 
@@ -472,6 +483,7 @@ class MainActivity : AppCompatActivity() {
  xml      显示已选 XML 信息
  mode     ROOT/普通 切换
  ka       keep-alive 开关（默认关）
+ autocopy 自动复制终端日志到剪贴板 开关（默认开）
  clear    清屏
 """.trimIndent())
             "clear" -> runOnUiThread { term.text = "MTK PreTool v${verName()}  [终端]\n" }
@@ -491,6 +503,10 @@ class MainActivity : AppCompatActivity() {
                     connected = false
                     term("已暂停自动连接 —— 现在插线不会自动握手，antumbra 可以先连；再输 hold 恢复")
                 } else term("已恢复自动连接")
+            }
+            "autocopy" -> {
+                autoCopy = !autoCopy
+                term("自动复制日志到剪贴板: ${if (autoCopy) "开" else "关"}")
             }
             "ka" -> {
                 keepAliveEnabled = !keepAliveEnabled
@@ -1226,6 +1242,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val code = p.waitFor()
                 term("antumbra 退出码: $code")
+                runOnUiThread { copyLogToClipboard() }
             } catch (e: Exception) { term("执行失败: ${e.message}") }
             finally { antumbraProc = null; antumbraActive = false }
         }
@@ -1655,6 +1672,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        try { copyLogToClipboard() } catch (_: Exception) {}
         super.onDestroy()
         running = false
         pollJob?.cancel(); monitorJob?.cancel(); keepAliveJobRef?.cancel()
