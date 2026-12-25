@@ -43,6 +43,45 @@ class DaLoader(private val port: AndroidUsbPort) {
         ((b[off].toInt() and 0xFF) shl 24) or ((b[off+1].toInt() and 0xFF) shl 16) or
         ((b[off+2].toInt() and 0xFF) shl 8) or (b[off+3].toInt() and 0xFF)
 
+    private fun le32(v: Int): ByteArray = byteArrayOf(
+        (v and 0xFF).toByte(), ((v ushr 8) and 0xFF).toByte(),
+        ((v ushr 16) and 0xFF).toByte(), ((v ushr 24) and 0xFF).toByte())
+
+    /** BROM SLA 挑战（对照 mtkclient mtk_preloader.py handle_sla isbrom=True） */
+    private fun handleBromSla(): Boolean {
+        for ((idx, key) in SlaKeys.BROM.withIndex()) {
+            try {
+                port.write(byteArrayOf(0xE3.toByte()))
+                val e = port.readExact(1)
+                val ev = e[0].toInt() and 0xFF
+                if (ev != 0xE3) { log("[SLA] 0xE3 回显不符 0x%02X".format(ev)); return false }
+                val st = readU16Be() ?: run { log("[SLA] 读状态失败"); return false }
+                if (st == 0x7017) { log("[SLA] 状态 0x7017 → 视为通过"); return true }
+                if (st > 0xFF) { log("[SLA] 状态错误 0x%04X".format(st)); return false }
+                val clen = readU32Be() ?: run { log("[SLA] 读 challenge 长度失败"); return false }
+                if (clen <= 0 || clen > 0x10000) { log("[SLA] challenge 长度异常 $clen"); return false }
+                val chal = port.readExact(clen)
+                val resp = SlaKeys.bromChallenge(chal, key)
+                if (resp.isEmpty()) { log("[SLA] key#$idx 计算失败"); return false }
+                log("[SLA] key#$idx 响应 ${resp.size}B")
+                port.write(le32(resp.size))
+                val rlen = readU32Be() ?: run { log("[SLA] 读 rlen 失败"); return false }
+                if (rlen != resp.size) { log("[SLA] rlen 不符 $rlen != ${resp.size}"); return false }
+                val st2 = readU16Be() ?: run { log("[SLA] 读状态2失败"); return false }
+                if (st2 > 0xFF) { log("[SLA] 响应前状态 0x%04X".format(st2)); return false }
+                port.write(resp)
+                val st3 = readU32Be() ?: run { log("[SLA] 读结果失败"); return false }
+                if (st3 < 0xFF) { log("[SLA] ✓ 挑战通过 (key#$idx)"); return true }
+                log("[SLA] key#$idx 被拒 (0x%X)，换下一个".format(st3))
+            } catch (ex: Exception) {
+                log("[SLA] 异常: ${ex::class.java.simpleName}: ${ex.message}")
+                return false
+            }
+        }
+        log("[SLA] 所有 key 都失败")
+        return false
+    }
+
     private fun be32(v: Int): ByteArray = byteArrayOf(
         ((v ushr 24) and 0xFF).toByte(), ((v ushr 16) and 0xFF).toByte(),
         ((v ushr 8) and 0xFF).toByte(), (v and 0xFF).toByte())
@@ -151,9 +190,12 @@ class DaLoader(private val port: AndroidUsbPort) {
             }
             if (st != null) {
                 log("[DA] 状态: 0x%04X".format(st))
-                if (st > 0xFF) {
+                if (st == STATUS_SLA_REQUIRED) {
+                    log("[DA] 0x1D0D：BROM SLA 挑战（0xE3）...")
+                    if (!handleBromSla()) { log("[DA] SLA 挑战失败"); return false }
+                    log("[DA] SLA 通过，继续上传 DA 数据")
+                } else if (st > 0xFF) {
                     log("[DA] SEND_DA 被拒 0x%04X (%s)".format(st, errText(st)))
-                    if (st == STATUS_SLA_REQUIRED) log("[DA] 需要 .auth 授权文件：请用「选择 DA」旁的 auth 选项提供")
                     if (st == STATUS_SEC_AUTH_FAIL) log("[DA] DA 签名不被接受：换官方签名 DA（0x6853 已内置 OFFICIAL 版）")
                     return false
                 }
