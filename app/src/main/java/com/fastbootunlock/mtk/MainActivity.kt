@@ -152,6 +152,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 保持屏幕常亮：息屏会触发系统 suspend/freeze（dmesg 的 OOM killer disabled/enabled），
+        // 主机进入休眠会中断 USB OTG 连接，导致传输/漏洞利用中途失败
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val mono = Typeface.MONOSPACE
         term = TextView(this).apply {
