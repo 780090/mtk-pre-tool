@@ -1226,7 +1226,7 @@ class MainActivity : AppCompatActivity() {
         java.io.File(dir).listFiles()?.forEach { if (it.name.startsWith(".antumbra_state")) it.delete() }
         // 参数逐个 shell 引号，避免空格/分号把 sh 命令拆错
         val quoted = splitArgs(args).joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
-        val cmd = "cd \"$dir\" && HOME=\"$dir\" TMPDIR=\"$dir\" XDG_CONFIG_HOME=\"$dir/.config\" \"${bin.absolutePath}\" $quoted"
+        val cmd = "cd \"$dir\" && HOME=\"$dir\" TMPDIR=\"$dir\" XDG_CONFIG_HOME=\"$dir/.config\" setsid \"${bin.absolutePath}\" $quoted"
         term("> su -c $cmd")
         scope.launch {
             try {
@@ -1679,7 +1679,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         running = false
         pollJob?.cancel(); monitorJob?.cancel(); keepAliveJobRef?.cancel()
-        try { antumbraProc?.destroy() } catch (_: Exception) {}
+        // 不在 onDestroy 里杀 antumbra：Activity 被回收时 destroy() 会把 antumbra 一并结束（退出码 137）
         scope.cancel()
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
         manager.disconnect()
